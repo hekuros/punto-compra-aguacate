@@ -1,0 +1,12 @@
+﻿folio_compra,fecha,proveedor,producto,kilos,precio_kilo,subtotal,condicion,metodo_pago,estado_pago,fecha_pago
+"CMP-0006","2026-11-24","Jose Ramirez","Aguacate Desecho","325","2","650","CREDITO","TRANSFERENCIA","PENDIENTE",""
+"CMP-0002","2026-11-24","proveedor uno","Aguacate Mediano","50","3","150","CONTADO","EFECTIVO","PAGADA","2026-11-24"
+"CMP-0002","2026-11-24","proveedor uno","Aguacate Grande","50","2","100","CONTADO","EFECTIVO","PAGADA","2026-11-24"
+"CMP-0005","2026-11-24","Jose Ramirez","Aguacate Desecho","300","2","600","CONTADO","EFECTIVO","PAGADA","2026-11-24"
+"CMP-0003","2026-11-24","proveedor uno","Aguacate Chico","200","2","400","CONTADO","EFECTIVO","PAGADA","2026-11-24"
+"CMP-0003","2026-11-24","proveedor uno","Aguacate Grande","60","10","600","CONTADO","EFECTIVO","PAGADA","2026-11-24"
+"CMP-0003","2026-11-24","proveedor uno","Aguacate Mediano","50","6","300","CONTADO","EFECTIVO","PAGADA","2026-11-24"
+"CMP-0003","2026-11-24","proveedor uno","Aguacate Desecho","100","2","200","CONTADO","EFECTIVO","PAGADA","2026-11-24"
+"CMP-0001","2026-11-24","proveedor uno","Aguacate Grande","5","2","10","CONTADO","EFECTIVO","PAGADA","2026-11-24"
+"CMP-0001","2026-11-24","proveedor uno","Aguacate Mediano","10","2","20","CONTADO","EFECTIVO","PAGADA","2026-11-24"
+"CMP-0004","2026-11-24","Jose Ramirez","Aguacate Desecho","60","2","120","CONTADO","EFECTIVO","PAGADA","2026-11-24"
