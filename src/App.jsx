@@ -46,6 +46,9 @@ async function comprimirImagen(file, maxWidth = 1024, quality = 0.72) {
 }
 
 export default function App() {
+  const [usuarios, setUsuarios] = useState([]);
+  const [usuarioActual, setUsuarioActual] = useState(null);
+  
   const hoyISO = new Date().toISOString().slice(0, 10);
 
   const [tab, setTab] = useState("nueva"); // "nueva" | "gasto" | "historial"
@@ -92,7 +95,16 @@ export default function App() {
 
   async function cargarDatos() {
     await inicializarCatalogo();
-    const prods = await db.productos.orderBy("orden").toArray();
+    
+	const listaUsuarios = await db.usuarios.toArray();
+	const activos = listaUsuarios.filter((u) => u.activo !== false);
+	setUsuarios(activos);
+
+	if (!usuarioActual && activos.length > 0) {
+		setUsuarioActual(activos[0]);
+	}
+	
+	const prods = await db.productos.orderBy("orden").toArray();
     setProductos(prods);
 
     setPreciosPorProducto((prev) => {
@@ -205,6 +217,17 @@ export default function App() {
       return;
     }
 
+	const { compra, detalles } = await registrarOperacionAguacate({
+	  usuario: usuarioActual,
+	  proveedorNombre,
+	  condicion,
+	  metodoPago,
+	  renglonesEntrada: [...renglonesBase, ...renglonesAdicionales],
+	  fechaOperacion,
+	  motivoRetroactivo,
+	  requiereFactura
+	});
+
     const renglonesBase = productos.map((p) => ({
       producto_id: p.id,
       producto: p.nombre,
@@ -250,7 +273,20 @@ export default function App() {
   }
 
   async function handleGuardarGasto(e) {
-    e.preventDefault();
+    
+	const gasto = await registrarGastoCajaChica({
+	  usuario: usuarioActual,
+	  proveedorNombre: gastoProveedor,
+	  categoria: gastoCategoria,
+	  descripcion: gastoDescripcion,
+	  monto: Number(gastoMonto) || 0,
+	  metodoPago: gastoMetodoPago,
+	  fechaOperacion: gastoFecha,
+	  motivoRetroactivo: gastoMotivoRetro,
+	  requiereFactura: gastoRequiereFactura
+	});
+	
+	e.preventDefault();
     try {
       const gasto = await registrarGastoCajaChica({
         proveedorNombre: gastoProveedor,
@@ -334,6 +370,53 @@ export default function App() {
             </button>
           </div>
         </div>
+		
+		<header className="bg-emerald-700 text-white p-4 sticky top-0 z-10 shadow">
+        <div className="flex justify-between items-center gap-2">
+          <h1 className="text-lg font-bold">Acopio de Aguacate</h1>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleExportarCSV}
+              className="text-xs bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 rounded-full border border-emerald-300 font-semibold"
+            >
+              CSV Odoo
+            </button>
+            <button
+              type="button"
+              onClick={handleSincronizar}
+              disabled={syncStatus.syncing}
+              className="text-xs bg-emerald-800 hover:bg-emerald-900 px-3 py-1.5 rounded-full border border-emerald-500 font-semibold"
+            >
+              {syncStatus.syncing ? "Subiendo..." : "Sincronizar"}
+            </button>
+          </div>
+        </div>
+
+        {/* --- AQUÍ VA EL SELECTOR DE RESPONSABLE --- */}
+        <div className="flex items-center justify-between mt-2 pt-2 border-t border-emerald-600/50 text-xs">
+          <span className="text-emerald-100 font-medium">Responsable:</span>
+          <select
+            value={usuarioActual?.id || ""}
+            onChange={(e) => {
+              const u = usuarios.find((item) => item.id === e.target.value);
+              setUsuarioActual(u || null);
+            }}
+            className="bg-emerald-800 text-white font-semibold rounded px-2 py-1 text-xs border border-emerald-500 outline-none"
+          >
+            {usuarios.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.nombre}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {syncStatus.msg && (
+          <p className="text-xs text-emerald-100 mt-1">{syncStatus.msg}</p>
+        )}
+      </header>
+		
         {syncStatus.msg && (
           <p className="text-xs text-emerald-100 mt-1">{syncStatus.msg}</p>
         )}
