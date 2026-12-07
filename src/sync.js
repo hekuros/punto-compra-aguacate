@@ -1,200 +1,152 @@
 import { db } from "./db";
 import { supabase } from "./supabaseClient";
 
-async function subirFotoSiExiste(referenciaId) {
-  const foto = await db.fotos_adjuntas
-    .where("referencia_id")
-    .equals(referenciaId)
-    .first();
+const SUPABASE_HABILITADO = true;
+const BUCKET_FOTOS = "comprobantes";
 
-  if (!foto) return null;
-  if (foto.foto_url) return foto.foto_url;
-  if (!foto.blob) return null;
+function limpiarPayload(obj, camposExcluir = ["synced"]) {
+  const limpio = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (camposExcluir.includes(k)) continue;
+    limpio[k] = v === undefined ? null : v;
+  }
+  return limpio;
+}
 
-  const rutaArchivo = `${foto.tipo_referencia.toLowerCase()}/${referenciaId}-${Date.now()}.jpg`;
-  const { error } = await supabase.storage
-    .from("comprobantes")
-    .upload(rutaArchivo, foto.blob, {
-      contentType: "image/jpeg",
-      upsert: false
+async function subirFotosPendientes() {
+  if (!db.fotos_adjuntas) return;
+
+  const todasFotos = await db.fotos_adjuntas.toArray();
+  const pendientes = todasFotos.filter((f) => !f.synced);
+
+  for (const foto of pendientes) {
+    let urlFinal = foto.foto_url || "";
+
+    if (foto.blob && (!urlFinal || urlFinal.startsWith("data:") || urlFinal.startsWith("blob:"))) {
+      const ext = (foto.blob.type || "image/jpeg").includes("png") ? "png" : "jpg";
+      const rutaArchivo = `${(foto.tipo_referencia || "adjuntos").toLowerCase()}/${foto.referencia_id}/${foto.id}.${ext}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from(BUCKET_FOTOS)
+        .upload(rutaArchivo, foto.blob, {
+          contentType: foto.blob.type || "image/jpeg",
+          upsert: true
+        });
+
+      if (!uploadError) {
+        const { data: pubData } = supabase.storage
+          .from(BUCKET_FOTOS)
+          .getPublicUrl(rutaArchivo);
+        if (pubData?.publicUrl) {
+          urlFinal = pubData.publicUrl;
+        }
+      }
+    }
+
+    const filaFoto = limpiarPayload({
+      id: foto.id,
+      referencia_id: foto.referencia_id,
+      tipo_referencia: foto.tipo_referencia,
+      tipo_documento: foto.tipo_documento || "RECIBO",
+      etiqueta: foto.etiqueta || "",
+      fecha: foto.fecha || null,
+      foto_url: urlFinal
     });
 
-  if (error) {
-    throw new Error(`Error al subir foto de ${referenciaId}: ${error.message}`);
+    const { error: dbFotoError } = await supabase
+      .from("fotos_adjuntas")
+      .upsert(filaFoto, { onConflict: "id" });
+
+    if (dbFotoError) {
+      throw new Error(`Error al subir fotos_adjuntas: ${dbFotoError.message}`);
+    }
+
+    await db.fotos_adjuntas.update(foto.id, {
+      foto_url: urlFinal,
+      synced: true
+    });
   }
-
-  const { data } = supabase.storage
-    .from("comprobantes")
-    .getPublicUrl(rutaArchivo);
-
-  const urlPublica = data?.publicUrl || "";
-  await db.fotos_adjuntas.update(foto.id, {
-    foto_url: urlPublica,
-    synced: true
-  });
-
-  return urlPublica;
 }
 
 export async function sincronizarConSupabase() {
-  if (!navigator.onLine) {
-    return { ok: false, reason: "offline", msg: "Sin conexión a internet (guardado en el teléfono)." };
+  if (!SUPABASE_HABILITADO) {
+    return {
+      ok: true,
+      mode: "local",
+      syncedCount: 0,
+      msg: "Modo local activo: guardado en Dexie. Usa 'CSV Odoo' para descargar tu archivo."
+    };
   }
 
-  let totalSincronizados = 0;
+  if (!navigator.onLine) {
+    return { ok: false, reason: "offline", msg: "Sin conexión a internet." };
+  }
 
-  // 1. Compras y devoluciones pendientes
   const todasCompras = await db.compras.toArray();
   const comprasPendientes = todasCompras.filter((c) => !c.synced);
 
-  if (comprasPendientes.length > 0) {
-    const todosDetalles = await db.detalle_compras.toArray();
-    const comprasPayload = [];
-    const detallesPayload = [];
+  const todosDetalles = await db.detalle_compras.toArray();
+  const comprasIds = comprasPendientes.map((c) => c.id).filter(Boolean);
+  const detallesPendientes = todosDetalles.filter((d) => comprasIds.includes(d.compra_id));
 
-    for (const c of comprasPendientes) {
-      let fotoUrl = c.foto_url || "";
-      if (!fotoUrl) {
-        fotoUrl = (await subirFotoSiExiste(c.id)) || "";
-      }
-
-      comprasPayload.push({
-        id: c.id,
-        folio: c.folio,
-        fecha: c.fecha,
-        usuario_id: c.usuario_id,
-        usuario_nombre: c.usuario_nombre,
-        proveedor_id: c.proveedor_id,
-        proveedor_nombre: c.proveedor_nombre,
-        tipo_movimiento: c.tipo_movimiento,
-        condicion: c.condicion,
-        metodo_pago: c.metodo_pago,
-        estado_pago: c.estado_pago,
-        fecha_pago: c.fecha_pago || null,
-        total: c.total,
-        foto_url: fotoUrl || null,
-        updated_at: c.updated_at || new Date().toISOString()
-      });
-
-      const renglones = todosDetalles.filter((d) => d.compra_id === c.id);
-      for (const r of renglones) {
-        detallesPayload.push({
-          id: r.id,
-          compra_id: r.compra_id,
-          producto_id: r.producto_id,
-          producto_nombre: r.producto_nombre,
-          kilos: r.kilos,
-          precio_kilo: r.precio_kilo,
-          subtotal: r.subtotal
-        });
-      }
-    }
-
-    const { error: errCompras } = await supabase
-      .from("compras")
-      .upsert(comprasPayload, { onConflict: "id" });
-
-    if (errCompras) {
-      throw new Error(`Error al subir compras: ${errCompras.message}`);
-    }
-
-    if (detallesPayload.length > 0) {
-      const { error: errDetalles } = await supabase
-        .from("detalle_compras")
-        .upsert(detallesPayload, { onConflict: "id" });
-
-      if (errDetalles) {
-        throw new Error(`Error al subir detalles: ${errDetalles.message}`);
-      }
-    }
-
-    for (const c of comprasPendientes) {
-      await db.compras.update(c.id, { synced: true });
-    }
-    totalSincronizados += comprasPendientes.length;
-  }
-
-  // 2. Gastos de caja chica pendientes
   const todosGastos = await db.gastos_caja_chica.toArray();
   const gastosPendientes = todosGastos.filter((g) => !g.synced);
 
-  if (gastosPendientes.length > 0) {
-    const gastosPayload = [];
-    for (const g of gastosPendientes) {
-      let fotoUrl = g.foto_url || "";
-      if (!fotoUrl) {
-        fotoUrl = (await subirFotoSiExiste(g.id)) || "";
-      }
-
-      gastosPayload.push({
-        id: g.id,
-        folio: g.folio,
-        fecha: g.fecha,
-        usuario_id: g.usuario_id,
-        usuario_nombre: g.usuario_nombre,
-        proveedor_nombre: g.proveedor_nombre || "",
-        categoria: g.categoria,
-        concepto: g.concepto,
-        monto: g.monto,
-        condicion: g.condicion || "CONTADO",
-        metodo_pago: g.metodo_pago,
-        estado_pago: g.estado_pago || "PAGADA",
-        fecha_pago: g.fecha_pago || null,
-        foto_url: fotoUrl || null,
-        updated_at: g.updated_at || new Date().toISOString()
-      });
-    }
-
-    const { error: errGastos } = await supabase
-      .from("gastos_caja_chica")
-      .upsert(gastosPayload, { onConflict: "id" });
-
-    if (errGastos) {
-      throw new Error(`Error al subir gastos de caja chica: ${errGastos.message}`);
-    }
-
-    for (const g of gastosPendientes) {
-      await db.gastos_caja_chica.update(g.id, { synced: true });
-    }
-    totalSincronizados += gastosPendientes.length;
-  }
-
-  // 3. Flujo de efectivo pendiente
   const todosFlujos = await db.flujo_efectivo.toArray();
   const flujosPendientes = todosFlujos.filter((f) => !f.synced);
 
-  if (flujosPendientes.length > 0) {
-    const flujosPayload = flujosPendientes.map((f) => ({
-      id: f.id,
-      fecha: f.fecha,
-      usuario_id: f.usuario_id,
-      usuario_nombre: f.usuario_nombre,
-      tipo: f.tipo,
-      concepto: f.concepto,
-      monto: f.monto
-    }));
-
-    const { error: errFlujos } = await supabase
-      .from("flujo_efectivo")
-      .upsert(flujosPayload, { onConflict: "id" });
-
-    if (errFlujos) {
-      throw new Error(`Error al subir flujo de efectivo: ${errFlujos.message}`);
-    }
-
-    for (const f of flujosPendientes) {
-      await db.flujo_efectivo.update(f.id, { synced: true });
-    }
-    totalSincronizados += flujosPendientes.length;
+  if (comprasPendientes.length > 0) {
+    const payloadCompras = comprasPendientes.map((c) => limpiarPayload(c));
+    const { error } = await supabase
+      .from("compras")
+      .upsert(payloadCompras, { onConflict: "id" });
+    if (error) throw new Error(`Error al subir compras: ${error.message}`);
   }
+
+  if (detallesPendientes.length > 0) {
+    const payloadDetalles = detallesPendientes.map((d) => limpiarPayload(d));
+    const { error } = await supabase
+      .from("detalle_compras")
+      .upsert(payloadDetalles, { onConflict: "id" });
+    if (error) throw new Error(`Error al subir detalles: ${error.message}`);
+  }
+
+  if (gastosPendientes.length > 0) {
+    const payloadGastos = gastosPendientes.map((g) => limpiarPayload(g));
+    const { error } = await supabase
+      .from("gastos_caja_chica")
+      .upsert(payloadGastos, { onConflict: "id" });
+    if (error) throw new Error(`Error al subir gastos_caja_chica: ${error.message}`);
+  }
+
+  if (flujosPendientes.length > 0) {
+    const payloadFlujos = flujosPendientes.map((f) => limpiarPayload(f));
+    const { error } = await supabase
+      .from("flujo_efectivo")
+      .upsert(payloadFlujos, { onConflict: "id" });
+    if (error) throw new Error(`Error al subir flujo_efectivo: ${error.message}`);
+  }
+
+  await subirFotosPendientes();
+
+  const ahora = new Date().toISOString();
+  for (const id of comprasIds) {
+    await db.compras.update(id, { synced: true, updated_at: ahora });
+  }
+  for (const g of gastosPendientes) {
+    await db.gastos_caja_chica.update(g.id, { synced: true, updated_at: ahora });
+  }
+  for (const f of flujosPendientes) {
+    await db.flujo_efectivo.update(f.id, { synced: true, updated_at: ahora });
+  }
+
+  const totalSubidos =
+    comprasPendientes.length + gastosPendientes.length + flujosPendientes.length;
 
   return {
     ok: true,
-    syncedCount: totalSincronizados,
-    msg:
-      totalSincronizados > 0
-        ? `Sincronizados ${totalSincronizados} registros con Supabase.`
-        : "Todo está sincronizado con Supabase."
+    syncedCount: totalSubidos,
+    msg: `Sincronización completa (${totalSubidos} movimientos actualizados).`
   };
 }
 
@@ -205,9 +157,9 @@ export async function exportarComprasCSVParaOdoo() {
   const encabezados = [
     "folio_compra",
     "fecha",
-    "responsable",
+    "es_retroactivo",
+    "motivo_retroactivo",
     "proveedor",
-    "tipo_movimiento",
     "producto",
     "kilos",
     "precio_kilo",
@@ -216,9 +168,11 @@ export async function exportarComprasCSVParaOdoo() {
     "metodo_pago",
     "estado_pago",
     "fecha_pago",
+    "requiere_factura",
+    "estado_factura",
+    "folio_factura",
     "cancelado",
-    "razon_cancelacion",
-    "foto_url"
+    "razon_cancelacion"
   ];
 
   const filas = [encabezados.join(",")];
@@ -229,9 +183,9 @@ export async function exportarComprasCSVParaOdoo() {
       const valores = [
         compra.folio,
         compra.fecha,
-        compra.usuario_nombre || "",
+        compra.es_retroactivo ? "SI" : "NO",
+        compra.motivo_retroactivo || "",
         compra.proveedor_nombre,
-        compra.tipo_movimiento || "COMPRA",
         r.producto_nombre,
         r.kilos,
         r.precio_kilo,
@@ -240,9 +194,11 @@ export async function exportarComprasCSVParaOdoo() {
         compra.metodo_pago,
         compra.estado_pago,
         compra.fecha_pago || "",
+        compra.requiere_factura ? "SI" : "NO",
+        compra.estado_factura || "NO_APLICA",
+        compra.folio_factura || "",
         compra.cancelado ? "SI" : "NO",
-        compra.razon_cancelacion || "",
-        compra.foto_url || ""
+        compra.razon_cancelacion || ""
       ].map((val) => {
         const str = String(val ?? "").replace(/"/g, '""');
         return `"${str}"`;

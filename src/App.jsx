@@ -1,202 +1,119 @@
 import React, { useState, useEffect } from "react";
-import { db, inicializarDatosLocales, actualizarPrecioProducto } from "./db";
+import { db, inicializarCatalogo, actualizarPrecioProducto } from "./db";
 import {
   registrarOperacionAguacate,
   registrarGastoCajaChica,
-  marcarGastoComoPagado,
-  cancelarCompraConRazon,
-  cancelarGastoConRazon,
-  registrarMovimientoEfectivo,
-  calcularEfectivoEnMano,
-  marcarCompraComoPagada,
+  marcarFacturaRecibida,
   construirEnlaceWhatsApp
 } from "./operaciones";
-import { comprimirImagen } from "./fotos";
-import {
-  sincronizarConSupabase,
-  exportarComprasCSVParaOdoo
-} from "./sync";
+import { sincronizarConSupabase, exportarComprasCSVParaOdoo } from "./sync";
 
-const CATEGORIAS_GASTO = [
-  "comidas",
-  "refacciones",
-  "materiales",
-  "talleres",
-  "labor",
-  "servicios"
-];
+function generarUUID() {
+  return crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function comprimirImagen(file, maxWidth = 1024, quality = 0.72) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxWidth / img.width);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (blob) => {
+            const finalBlob = blob || file;
+            resolve({
+              blob: finalBlob,
+              previewUrl: URL.createObjectURL(finalBlob)
+            });
+          },
+          "image/jpeg",
+          quality
+        );
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export default function App() {
-  const [usuarios, setUsuarios] = useState([]);
-  const [usuarioActivo, setUsuarioActivo] = useState(null);
-  const [usuarioSeleccionadoId, setUsuarioSeleccionadoId] = useState("usr-1");
-  const [pinInput, setPinInput] = useState("");
-  const [errorPin, setErrorPin] = useState("");
+  const hoyISO = new Date().toISOString().slice(0, 10);
 
-  const [tab, setTab] = useState("compra");
+  const [tab, setTab] = useState("nueva"); // "nueva" | "gasto" | "historial"
   const [productos, setProductos] = useState([]);
   const [proveedores, setProveedores] = useState([]);
-  const [comprasPendientes, setComprasPendientes] = useState([]);
   const [historialCompras, setHistorialCompras] = useState([]);
-  const [gastosPendientes, setGastosPendientes] = useState([]);
-  const [gastosRecientes, setGastosRecientes] = useState([]);
-  const [efectivoInfo, setEfectivoInfo] = useState({
-    entradas: 0,
-    salidasComprasEfectivo: 0,
-    salidasGastosEfectivo: 0,
-    disponible: 0
-  });
+  const [soloPendientesFactura, setSoloPendientesFactura] = useState(false);
 
-  const [tipoMovimiento, setTipoMovimiento] = useState("COMPRA");
-  const [proveedorNombre, setProveedorNombre] = useState("Publico en General");
+  // Datos de compra
+  const [proveedorNombre, setProveedorNombre] = useState("");
   const [telefonoWa, setTelefonoWa] = useState("");
   const [condicion, setCondicion] = useState("CONTADO");
-  const [metodoPago, setMetodoPago] = useState("EFECTIVO");
+  const [metodoPago, setMetodoPago] = useState("EFECTIVO"); // Efectivo por defecto
+  const [fechaOperacion, setFechaOperacion] = useState(hoyISO);
+  const [motivoRetroactivo, setMotivoRetroactivo] = useState("");
+  const [requiereFactura, setRequiereFactura] = useState(false);
+
+  // Kilos y precios de calibres + renglones adicionales
   const [kilosPorProducto, setKilosPorProducto] = useState({});
   const [preciosPorProducto, setPreciosPorProducto] = useState({});
-  const [fotoCompraBlob, setFotoCompraBlob] = useState(null);
-  const [fotoCompraPreview, setFotoCompraPreview] = useState("");
+  const [productosExtra, setProductosExtra] = useState([]); // [{ id, nombre, kilos, precio_kilo }]
 
-  const [proveedorGasto, setProveedorGasto] = useState("");
-  const [categoriaGasto, setCategoriaGasto] = useState("comidas");
-  const [conceptoGasto, setConceptoGasto] = useState("");
-  const [montoGasto, setMontoGasto] = useState("");
-  const [condicionGasto, setCondicionGasto] = useState("CONTADO");
-  const [metodoGasto, setMetodoGasto] = useState("EFECTIVO");
-  const [pagadoAlInstante, setPagadoAlInstante] = useState(true);
-  const [fotoGastoBlob, setFotoGastoBlob] = useState(null);
-  const [fotoGastoPreview, setFotoGastoPreview] = useState("");
+  // Múltiples fotos / documentos adjuntos en el borrador actual
+  const [tipoDocActual, setTipoDocActual] = useState("PRODUCTO");
+  const [etiquetaDocActual, setEtiquetaDocActual] = useState("");
+  const [fotosBorrador, setFotosBorrador] = useState([]); // [{ id, tipo_documento, etiqueta, blob, previewUrl }]
 
-  const [montoEfectivoMov, setMontoEfectivoMov] = useState("");
-  const [tipoEfectivoMov, setTipoEfectivoMov] = useState("FONDO_INICIAL");
-  const [conceptoEfectivoMov, setConceptoEfectivoMov] = useState("");
+  // Estado de gasto de caja chica
+  const [gastoProveedor, setGastoProveedor] = useState("");
+  const [gastoCategoria, setGastoCategoria] = useState("COMBUSTIBLE");
+  const [gastoDescripcion, setGastoDescripcion] = useState("");
+  const [gastoMonto, setGastoMonto] = useState("");
+  const [gastoMetodoPago, setGastoMetodoPago] = useState("EFECTIVO");
+  const [gastoFecha, setGastoFecha] = useState(hoyISO);
+  const [gastoMotivoRetro, setGastoMotivoRetro] = useState("");
+  const [gastoRequiereFactura, setGastoRequiereFactura] = useState(false);
 
-  const [itemParaCancelar, setItemParaCancelar] = useState(null);
-  const [razonCancelacion, setRazonCancelacion] = useState("");
-
-  const [syncing, setSyncing] = useState(false);
-  const [mensajeAviso, setMensajeAviso] = useState("");
+  const [syncStatus, setSyncStatus] = useState({ syncing: false, msg: "" });
   const [ultimaCompra, setUltimaCompra] = useState(null);
 
   useEffect(() => {
-    cargarCatalogosIniciales();
+    cargarDatos();
   }, []);
 
-  useEffect(() => {
-    if (usuarioActivo) {
-      cargarDatosOperativos(usuarioActivo.id);
-    }
-  }, [usuarioActivo]);
-
-  async function cargarCatalogosIniciales() {
-    await inicializarDatosLocales();
-    const usrs = await db.usuarios.toArray();
-    setUsuarios(usrs);
-    if (usrs.length > 0 && !usuarioSeleccionadoId) {
-      setUsuarioSeleccionadoId(usrs[0].id);
-    }
-  }
-
-  async function cargarDatosOperativos(usrId) {
+  async function cargarDatos() {
+    await inicializarCatalogo();
     const prods = await db.productos.orderBy("orden").toArray();
     setProductos(prods);
 
-    const preciosInit = {};
-    prods.forEach((p) => {
-      preciosInit[p.id] = p.precio_base_hoy;
+    setPreciosPorProducto((prev) => {
+      const next = { ...prev };
+      prods.forEach((p) => {
+        if (next[p.id] === undefined) {
+          next[p.id] = p.precio_base_hoy;
+        }
+      });
+      return next;
     });
-    setPreciosPorProducto(preciosInit);
 
     const provs = await db.proveedores.toArray();
     setProveedores(provs);
 
-    const todasCompras = await db.compras.toArray();
-    const ordenadas = todasCompras.sort((a, b) =>
-      (b.updated_at || b.fecha || "").localeCompare(a.updated_at || a.fecha || "")
+    const todas = await db.compras.toArray();
+    const ordenadas = todas.sort((a, b) =>
+      (b.fecha_captura || b.updated_at || b.fecha || "").localeCompare(
+        a.fecha_captura || a.updated_at || a.fecha || ""
+      )
     );
-    setHistorialCompras(ordenadas.slice(0, 30));
-    setComprasPendientes(
-      ordenadas.filter((c) => !c.cancelado && c.estado_pago === "PENDIENTE")
-    );
-
-    const gastos = await db.gastos_caja_chica.toArray();
-    const gastosOrdenados = gastos.sort((a, b) =>
-      (b.updated_at || b.fecha || "").localeCompare(a.updated_at || a.fecha || "")
-    );
-    setGastosPendientes(
-      gastosOrdenados.filter((g) => !g.cancelado && g.estado_pago === "PENDIENTE")
-    );
-    setGastosRecientes(gastosOrdenados.slice(0, 20));
-
-    const infoEf = await calcularEfectivoEnMano(usrId);
-    setEfectivoInfo(infoEf);
-  }
-
-  function handleLoginPin(e) {
-    e.preventDefault();
-    const usr = usuarios.find((u) => u.id === usuarioSeleccionadoId);
-    if (usr && usr.pin === pinInput.trim()) {
-      setUsuarioActivo(usr);
-      setPinInput("");
-      setErrorPin("");
-    } else {
-      setErrorPin("PIN incorrecto. Verifica e intenta de nuevo.");
-    }
-  }
-
-  function handleCondicionGastoChange(nuevaCondicion) {
-    setCondicionGasto(nuevaCondicion);
-    if (nuevaCondicion === "CREDITO") {
-      setPagadoAlInstante(false);
-    } else if (metodoGasto === "EFECTIVO") {
-      setPagadoAlInstante(true);
-    }
-  }
-
-  function handleMetodoGastoChange(nuevoMetodo) {
-    setMetodoGasto(nuevoMetodo);
-    if (nuevoMetodo === "TRANSFERENCIA") {
-      setPagadoAlInstante(false);
-    } else if (condicionGasto === "CONTADO") {
-      setPagadoAlInstante(true);
-    }
-  }
-
-  async function handleSeleccionarFoto(e, destino) {
-    const archivo = e.target.files?.[0];
-    if (!archivo) return;
-
-    try {
-      const comprimida = await comprimirImagen(archivo, 1024, 0.75);
-      const urlPreview = URL.createObjectURL(comprimida);
-
-      if (destino === "compra") {
-        setFotoCompraBlob(comprimida);
-        setFotoCompraPreview(urlPreview);
-      } else {
-        setFotoGastoBlob(comprimida);
-        setFotoGastoPreview(urlPreview);
-      }
-    } catch (err) {
-      alert(err.message);
-    }
-  }
-
-  async function guardarFotoEnDexie(blob, referenciaId, tipoReferencia) {
-    if (!blob) return;
-    await db.fotos_adjuntas.add({
-      id: `foto-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      referencia_id: referenciaId,
-      tipo_referencia: tipoReferencia,
-      fecha: new Date().toISOString().slice(0, 10),
-      synced: false,
-      foto_url: "",
-      blob
-    });
-  }
-
-  function handleKilosChange(prodId, valor) {
-    setKilosPorProducto((prev) => ({ ...prev, [prodId]: valor }));
+    setHistorialCompras(ordenadas.slice(0, 40));
   }
 
   function handlePrecioChange(prodId, valor) {
@@ -205,331 +122,244 @@ export default function App() {
     actualizarPrecioProducto(prodId, valNum);
   }
 
+  function agregarRenglonExtra() {
+    setProductosExtra((prev) => [
+      ...prev,
+      { id: generarUUID(), nombre: "", kilos: "", precio_kilo: "" }
+    ]);
+  }
+
+  function actualizarRenglonExtra(id, campo, valor) {
+    setProductosExtra((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, [campo]: valor } : item))
+    );
+  }
+
+  function eliminarRenglonExtra(id) {
+    setProductosExtra((prev) => prev.filter((item) => item.id !== id));
+  }
+
+  async function handleAgregarFoto(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const comprimida = await comprimirImagen(file);
+    setFotosBorrador((prev) => [
+      ...prev,
+      {
+        id: generarUUID(),
+        tipo_documento: tipoDocActual,
+        etiqueta: etiquetaDocActual.trim(),
+        blob: comprimida.blob,
+        previewUrl: comprimida.previewUrl
+      }
+    ]);
+    setEtiquetaDocActual("");
+    e.target.value = "";
+  }
+
+  function quitarFotoBorrador(id) {
+    setFotosBorrador((prev) => prev.filter((f) => f.id !== id));
+  }
+
   function calcularTotalNota() {
-    const signo = tipoMovimiento === "DEVOLUCION" ? -1 : 1;
-    const sumaAbs = productos.reduce((acc, p) => {
-      const kg = Math.abs(Number(kilosPorProducto[p.id]) || 0);
+    const totalBase = productos.reduce((acc, p) => {
+      const kg = Number(kilosPorProducto[p.id]) || 0;
       const precio = Number(preciosPorProducto[p.id]) || 0;
       return acc + kg * precio;
     }, 0);
-    return Number((sumaAbs * signo).toFixed(2));
+
+    const totalExtra = productosExtra.reduce((acc, item) => {
+      const kg = Number(item.kilos) || 0;
+      const precio = Number(item.precio_kilo) || 0;
+      return acc + kg * precio;
+    }, 0);
+
+    return totalBase + totalExtra;
+  }
+
+  async function guardarFotosDeReferencia(referenciaId, tipoReferencia, fechaRef) {
+    if (!db.fotos_adjuntas || fotosBorrador.length === 0) return;
+
+    const registros = fotosBorrador.map((f) => ({
+      id: f.id,
+      referencia_id: referenciaId,
+      tipo_referencia: tipoReferencia,
+      tipo_documento: f.tipo_documento,
+      etiqueta: f.etiqueta,
+      fecha: fechaRef,
+      blob: f.blob,
+      foto_url: "",
+      synced: false,
+      created_at: new Date().toISOString()
+    }));
+
+    await db.fotos_adjuntas.bulkAdd(registros);
   }
 
   async function handleGuardarCompra(e) {
     e.preventDefault();
-    const renglones = productos.map((p) => ({
+    if (!proveedorNombre.trim()) {
+      alert("Escribe el nombre del proveedor.");
+      return;
+    }
+
+    const renglonesBase = productos.map((p) => ({
       producto_id: p.id,
       producto: p.nombre,
       kilos: Number(kilosPorProducto[p.id]) || 0,
       precio_kilo: Number(preciosPorProducto[p.id]) || 0
     }));
 
+    const renglonesAdicionales = productosExtra
+      .filter((item) => String(item.nombre || "").trim() && (Number(item.kilos) || 0) > 0)
+      .map((item) => ({
+        producto_id: `extra-${item.id}`,
+        producto: String(item.nombre).trim(),
+        kilos: Number(item.kilos) || 0,
+        precio_kilo: Number(item.precio_kilo) || 0
+      }));
+
     try {
       const { compra, detalles } = await registrarOperacionAguacate({
-        usuario: usuarioActivo,
         proveedorNombre,
-        tipoMovimiento,
         condicion,
         metodoPago,
-        renglonesEntrada: renglones
+        renglonesEntrada: [...renglonesBase, ...renglonesAdicionales],
+        fechaOperacion,
+        motivoRetroactivo,
+        requiereFactura
       });
 
-      if (fotoCompraBlob) {
-        await guardarFotoEnDexie(fotoCompraBlob, compra.id, "COMPRA");
-      }
-
-      const nombreLimpio = proveedorNombre.trim();
-      if (
-        nombreLimpio &&
-        nombreLimpio.toLowerCase() !== "publico en general" &&
-        nombreLimpio.toLowerCase() !== "p\u00fablico en general"
-      ) {
-        const existeProv = await db.proveedores
-          .where("nombre")
-          .equalsIgnoreCase(nombreLimpio)
-          .first();
-        if (!existeProv) {
-          await db.proveedores.add({
-            id: `prov-${Date.now()}`,
-            nombre: nombreLimpio,
-            telefono_wa: telefonoWa.trim(),
-            dias_credito: condicion === "CREDITO" ? 7 : 0,
-            saldo_pendiente: 0,
-            activo: true
-          });
-        }
-      }
+      await guardarFotosDeReferencia(compra.id, "COMPRA", compra.fecha);
 
       setUltimaCompra({ compra, detalles, tel: telefonoWa });
       setKilosPorProducto({});
-      setFotoCompraBlob(null);
-      setFotoCompraPreview("");
-      setMensajeAviso(`Guardado ${compra.folio} por ${usuarioActivo.nombre}.`);
-      await cargarDatosOperativos(usuarioActivo.id);
+      setProductosExtra([]);
+      setFotosBorrador([]);
+      setProveedorNombre("");
+      setTelefonoWa("");
+      setFechaOperacion(hoyISO);
+      setMotivoRetroactivo("");
+      setRequiereFactura(false);
+      await cargarDatos();
     } catch (err) {
       alert(err.message);
     }
   }
 
-  async function handleGuardarGastoCajaChica(e) {
+  async function handleGuardarGasto(e) {
     e.preventDefault();
     try {
       const gasto = await registrarGastoCajaChica({
-        usuario: usuarioActivo,
-        proveedorNombre: proveedorGasto,
-        categoria: categoriaGasto,
-        concepto: conceptoGasto,
-        monto: montoGasto,
-        condicion: condicionGasto,
-        metodoPago: metodoGasto,
-        pagadoAlInstante
+        proveedorNombre: gastoProveedor,
+        categoria: gastoCategoria,
+        descripcion: gastoDescripcion,
+        monto: Number(gastoMonto) || 0,
+        metodoPago: gastoMetodoPago,
+        fechaOperacion: gastoFecha,
+        motivoRetroactivo: gastoMotivoRetro,
+        requiereFactura: gastoRequiereFactura
       });
 
-      if (fotoGastoBlob) {
-        await guardarFotoEnDexie(fotoGastoBlob, gasto.id, "GASTO_CAJA_CHICA");
-      }
+      await guardarFotosDeReferencia(gasto.id, "GASTO_CAJA_CHICA", gasto.fecha);
 
-      setProveedorGasto("");
-      setConceptoGasto("");
-      setMontoGasto("");
-      setFotoGastoBlob(null);
-      setFotoGastoPreview("");
-      setMensajeAviso(`Gasto ${gasto.folio} guardado (${gasto.estado_pago}).`);
-      await cargarDatosOperativos(usuarioActivo.id);
+      setGastoProveedor("");
+      setGastoDescripcion("");
+      setGastoMonto("");
+      setGastoFecha(hoyISO);
+      setGastoMotivoRetro("");
+      setGastoRequiereFactura(false);
+      setFotosBorrador([]);
+      alert("Gasto registrado correctamente.");
+      await cargarDatos();
     } catch (err) {
       alert(err.message);
     }
   }
 
-  async function handleMarcarGastoPagado(gastoId) {
-    if (confirm("Confirmas que este gasto de caja chica o transferencia ya quedo pagado?")) {
-      await marcarGastoComoPagado(gastoId);
-      setMensajeAviso("Gasto marcado como PAGADA.");
-      await cargarDatosOperativos(usuarioActivo.id);
-    }
-  }
-
-  async function handleConfirmarCancelacion(e) {
-    e.preventDefault();
-    if (!itemParaCancelar) return;
-
-    try {
-      if (!razonCancelacion.trim()) {
-        alert("La razon de cancelacion es obligatoria.");
-        return;
-      }
-
-      if (itemParaCancelar.tipo === "compra") {
-        await cancelarCompraConRazon(
-          itemParaCancelar.item.id,
-          razonCancelacion,
-          usuarioActivo
-        );
-        setMensajeAviso(`Compra ${itemParaCancelar.item.folio} cancelada.`);
-      } else {
-        await cancelarGastoConRazon(
-          itemParaCancelar.item.id,
-          razonCancelacion,
-          usuarioActivo
-        );
-        setMensajeAviso(`Gasto ${itemParaCancelar.item.folio} cancelado.`);
-      }
-
-      setItemParaCancelar(null);
-      setRazonCancelacion("");
-      await cargarDatosOperativos(usuarioActivo.id);
-    } catch (err) {
-      alert(err.message);
-    }
-  }
-
-  async function handleRegistrarEfectivo(e) {
-    e.preventDefault();
-    try {
-      await registrarMovimientoEfectivo({
-        usuario: usuarioActivo,
-        tipo: tipoEfectivoMov,
-        concepto: conceptoEfectivoMov,
-        monto: montoEfectivoMov
-      });
-      setMontoEfectivoMov("");
-      setConceptoEfectivoMov("");
-      setMensajeAviso("Movimiento de efectivo actualizado.");
-      await cargarDatosOperativos(usuarioActivo.id);
-    } catch (err) {
-      alert(err.message);
-    }
-  }
-
-  async function handleMarcarPagada(compraId) {
-    if (confirm("Confirmas que ya se realizo el pago y se aviso al proveedor?")) {
-      await marcarCompraComoPagada(compraId);
-      await cargarDatosOperativos(usuarioActivo.id);
-    }
+  async function handleMarcarFactura(compraId) {
+    const folio = prompt("Ingresa el folio o número de la factura recibida (opcional):") ?? "";
+    await marcarFacturaRecibida("compra", compraId, folio);
+    await cargarDatos();
   }
 
   async function handleSincronizar() {
-    setSyncing(true);
+    setSyncStatus({ syncing: true, msg: "Sincronizando con Supabase..." });
     try {
       const res = await sincronizarConSupabase();
-      setMensajeAviso(res.msg || "Sincronizacion completada.");
-      await cargarDatosOperativos(usuarioActivo.id);
+      setSyncStatus({
+        syncing: false,
+        msg: res.msg || `Sincronizados ${res.syncedCount} registros.`
+      });
+      await cargarDatos();
     } catch (err) {
-      setMensajeAviso(`Error al sincronizar: ${err.message}`);
-    } finally {
-      setSyncing(false);
+      setSyncStatus({ syncing: false, msg: `Error: ${err.message}` });
     }
   }
 
-  async function handleExportarCSV() {
-    try {
-      await exportarComprasCSVParaOdoo();
-      setMensajeAviso("CSV para Odoo descargado.");
-    } catch (err) {
-      alert(`Error al exportar CSV: ${err.message}`);
-    }
-  }
+  const comprasVisibles = soloPendientesFactura
+    ? historialCompras.filter((c) => c.estado_factura === "PENDIENTE_FACTURA")
+    : historialCompras;
 
-  if (!usuarioActivo) {
-    return (
-      <div className="max-w-md mx-auto min-h-screen bg-slate-100 flex items-center justify-center p-4 font-sans">
-        <form
-          onSubmit={handleLoginPin}
-          className="bg-white p-6 rounded-2xl shadow-md border border-slate-200 w-full space-y-4"
-        >
-          <h1 className="text-xl font-extrabold text-emerald-800">
-            Punto de Compra y Caja Chica
-          </h1>
-          <p className="text-xs text-slate-500">
-            Identificacion local sin internet. Selecciona quien opera en campo e ingresa su PIN.
-          </p>
-
-          <div>
-            <label className="text-xs font-semibold text-slate-600">Responsable</label>
-            <select
-              value={usuarioSeleccionadoId}
-              onChange={(e) => setUsuarioSeleccionadoId(e.target.value)}
-              className="w-full mt-1 p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-base font-semibold"
-            >
-              {usuarios.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.nombre}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="text-xs font-semibold text-slate-600">PIN de acceso</label>
-            <input
-              type="password"
-              inputMode="numeric"
-              placeholder="Ej. 1234"
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
-              className="w-full mt-1 p-2.5 border border-slate-300 rounded-xl text-center text-lg tracking-widest font-bold"
-            />
-          </div>
-
-          {errorPin && <p className="text-xs text-red-600 font-semibold">{errorPin}</p>}
-
-          <button
-            type="submit"
-            className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl text-base shadow"
-          >
-            Iniciar Jornada
-          </button>
-        </form>
-      </div>
-    );
-  }
+  const esCompraRetroactiva = fechaOperacion && fechaOperacion < hoyISO;
+  const esGastoRetroactivo = gastoFecha && gastoFecha < hoyISO;
 
   return (
-    <div className="max-w-md mx-auto min-h-screen bg-slate-100 flex flex-col font-sans pb-20">
-      <header className="bg-emerald-700 text-white p-3.5 sticky top-0 z-10 shadow">
+    <div className="max-w-md mx-auto min-h-screen bg-slate-100 flex flex-col font-sans pb-16">
+      <header className="bg-emerald-700 text-white p-4 sticky top-0 z-10 shadow">
         <div className="flex justify-between items-center gap-2">
-          <div>
-            <h1 className="text-base font-bold leading-tight">Compra y Caja Chica</h1>
-            <p className="text-[11px] text-emerald-100">
-              Responsable: <b>{usuarioActivo.nombre}</b> - Efectivo:{" "}
-              <b>${efectivoInfo.disponible.toFixed(2)}</b>
-            </p>
-          </div>
+          <h1 className="text-lg font-bold">Acopio de Aguacate</h1>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={handleSincronizar}
-              disabled={syncing}
-              className="text-xs bg-emerald-800 hover:bg-emerald-900 px-2.5 py-1.5 rounded-lg border border-emerald-400 font-semibold"
-            >
-              {syncing ? "Subiendo..." : "Sync"}
-            </button>
-            <button
-              type="button"
-              onClick={handleExportarCSV}
-              className="text-xs bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 rounded-lg border border-emerald-300 font-semibold"
+              onClick={exportarComprasCSVParaOdoo}
+              className="text-xs bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 rounded-full border border-emerald-300 font-semibold"
             >
               CSV Odoo
             </button>
             <button
               type="button"
-              onClick={() => setUsuarioActivo(null)}
-              className="text-xs bg-emerald-950 hover:bg-black px-2 py-1.5 rounded-lg font-semibold"
+              onClick={handleSincronizar}
+              disabled={syncStatus.syncing}
+              className="text-xs bg-emerald-800 hover:bg-emerald-900 px-3 py-1.5 rounded-full border border-emerald-500 font-semibold"
             >
-              Salir
+              {syncStatus.syncing ? "Subiendo..." : "Sync"}
             </button>
           </div>
         </div>
-        {mensajeAviso && (
-          <p className="text-[11px] text-emerald-100 mt-1 bg-emerald-800/70 px-2 py-1 rounded">
-            {mensajeAviso}
-          </p>
+        {syncStatus.msg && (
+          <p className="text-xs text-emerald-100 mt-1">{syncStatus.msg}</p>
         )}
       </header>
 
-      <div className="flex bg-white border-b border-slate-200 text-xs font-bold">
+      <div className="flex bg-white border-b border-slate-200">
         <button
           type="button"
-          onClick={() => setTab("compra")}
-          className={`flex-1 py-3 border-b-2 ${
-            tab === "compra"
+          onClick={() => setTab("nueva")}
+          className={`flex-1 py-3 text-sm font-semibold border-b-2 ${
+            tab === "nueva"
               ? "border-emerald-600 text-emerald-700"
               : "border-transparent text-slate-500"
           }`}
         >
-          Compra / Dev
+          + Compra
         </button>
         <button
           type="button"
-          onClick={() => setTab("caja")}
-          className={`flex-1 py-3 border-b-2 ${
-            tab === "caja"
+          onClick={() => setTab("gasto")}
+          className={`flex-1 py-3 text-sm font-semibold border-b-2 ${
+            tab === "gasto"
               ? "border-emerald-600 text-emerald-700"
               : "border-transparent text-slate-500"
           }`}
         >
-          Caja Chica
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab("pendientes")}
-          className={`flex-1 py-3 border-b-2 flex items-center justify-center gap-1 ${
-            tab === "pendientes"
-              ? "border-emerald-600 text-emerald-700"
-              : "border-transparent text-slate-500"
-          }`}
-        >
-          Credito
-          {comprasPendientes.length > 0 && (
-            <span className="bg-amber-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">
-              {comprasPendientes.length}
-            </span>
-          )}
+          + Caja Chica
         </button>
         <button
           type="button"
           onClick={() => setTab("historial")}
-          className={`flex-1 py-3 border-b-2 ${
+          className={`flex-1 py-3 text-sm font-semibold border-b-2 ${
             tab === "historial"
               ? "border-emerald-600 text-emerald-700"
               : "border-transparent text-slate-500"
@@ -539,44 +369,18 @@ export default function App() {
         </button>
       </div>
 
-      {tab === "compra" && (
-        <form onSubmit={handleGuardarCompra} className="p-3.5 space-y-3">
-          <div className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-2.5">
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setTipoMovimiento("COMPRA")}
-                className={`py-2 rounded-lg text-xs font-extrabold border ${
-                  tipoMovimiento === "COMPRA"
-                    ? "bg-emerald-600 text-white border-emerald-600"
-                    : "bg-slate-50 text-slate-600 border-slate-300"
-                }`}
-              >
-                COMPRA
-              </button>
-              <button
-                type="button"
-                onClick={() => setTipoMovimiento("DEVOLUCION")}
-                className={`py-2 rounded-lg text-xs font-extrabold border ${
-                  tipoMovimiento === "DEVOLUCION"
-                    ? "bg-rose-600 text-white border-rose-600"
-                    : "bg-slate-50 text-slate-600 border-slate-300"
-                }`}
-              >
-                DEVOLUCION
-              </button>
-            </div>
-
+      {tab === "nueva" && (
+        <form onSubmit={handleGuardarCompra} className="p-4 space-y-4">
+          <div className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-3">
             <div>
-              <label className="text-xs font-semibold text-slate-600">
-                Proveedor (o Publico en General)
-              </label>
+              <label className="text-xs font-semibold text-slate-600">Proveedor</label>
               <input
                 type="text"
                 list="lista-proveedores"
+                placeholder="Nombre del proveedor"
                 value={proveedorNombre}
                 onChange={(e) => setProveedorNombre(e.target.value)}
-                className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+                className="w-full mt-1 p-2 text-base border border-slate-300 rounded-lg"
               />
               <datalist id="lista-proveedores">
                 {proveedores.map((p) => (
@@ -585,37 +389,66 @@ export default function App() {
               </datalist>
             </div>
 
-            <div>
-              <label className="text-xs font-semibold text-slate-600">
-                WhatsApp (opcional)
-              </label>
-              <input
-                type="tel"
-                placeholder="10 digitos"
-                value={telefonoWa}
-                onChange={(e) => setTelefonoWa(e.target.value)}
-                className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-xs font-semibold text-slate-600">
+                  Fecha de operación
+                </label>
+                <input
+                  type="date"
+                  max={hoyISO}
+                  value={fechaOperacion}
+                  onChange={(e) => setFechaOperacion(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-600">
+                  WhatsApp (opcional)
+                </label>
+                <input
+                  type="tel"
+                  placeholder="3312345678"
+                  value={telefonoWa}
+                  onChange={(e) => setTelefonoWa(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
             </div>
+
+            {esCompraRetroactiva && (
+              <div className="bg-amber-50 border border-amber-300 p-2.5 rounded-lg">
+                <label className="text-xs font-bold text-amber-900">
+                  Motivo de fecha retroactiva (obligatorio)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej. Se capturó hoy una compra de ayer sin señal"
+                  value={motivoRetroactivo}
+                  onChange={(e) => setMotivoRetroactivo(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm bg-white border border-amber-400 rounded-lg"
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="text-xs font-semibold text-slate-600">Condicion</label>
+                <label className="text-xs font-semibold text-slate-600">Condición</label>
                 <select
                   value={condicion}
                   onChange={(e) => setCondicion(e.target.value)}
-                  className="w-full mt-1 p-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold"
+                  className="w-full mt-1 p-2 bg-slate-50 border border-slate-300 rounded-lg text-sm font-semibold"
                 >
                   <option value="CONTADO">Contado</option>
-                  <option value="CREDITO">Credito</option>
+                  <option value="CREDITO">Crédito</option>
                 </select>
               </div>
               <div>
-                <label className="text-xs font-semibold text-slate-600">Metodo</label>
+                <label className="text-xs font-semibold text-slate-600">Método de Pago</label>
                 <select
                   value={metodoPago}
                   onChange={(e) => setMetodoPago(e.target.value)}
-                  className="w-full mt-1 p-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold"
+                  className="w-full mt-1 p-2 bg-slate-50 border border-slate-300 rounded-lg text-sm font-semibold"
                 >
                   <option value="EFECTIVO">Efectivo</option>
                   <option value="TRANSFERENCIA">Transferencia</option>
@@ -623,60 +456,44 @@ export default function App() {
               </div>
             </div>
 
-            <div className="pt-1">
-              <label className="block w-full text-center bg-slate-100 hover:bg-slate-200 border border-dashed border-slate-400 text-slate-700 font-semibold py-2 px-3 rounded-xl text-xs cursor-pointer">
-                {fotoCompraPreview
-                  ? "Cambiar foto de recibo / producto"
-                  : "Tomar foto de recibo / comprobante / producto"}
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  className="hidden"
-                  onChange={(e) => handleSeleccionarFoto(e, "compra")}
-                />
-              </label>
-              {fotoCompraPreview && (
-                <div className="mt-2">
-                  <img
-                    src={fotoCompraPreview}
-                    alt="Comprobante de compra"
-                    className="w-full h-36 object-cover rounded-lg border border-slate-200"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFotoCompraBlob(null);
-                      setFotoCompraPreview("");
-                    }}
-                    className="mt-1 text-[11px] text-rose-600 font-semibold"
-                  >
-                    Quitar foto
-                  </button>
-                </div>
-              )}
-            </div>
+            <label className="flex items-center gap-2 pt-1 text-sm font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={requiereFactura}
+                onChange={(e) => setRequiereFactura(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600"
+              />
+              <span>Requiere factura (pendiente de recibir)</span>
+            </label>
           </div>
 
+          {/* Calibres base */}
           <div className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-2">
-            <h2 className="text-xs font-bold text-slate-500 uppercase">
-              Kilos por Calibre
-            </h2>
-            {productos.map((prod) => {
-              const kg = Math.abs(Number(kilosPorProducto[prod.id]) || 0);
-              const precio = Number(preciosPorProducto[prod.id]) || 0;
-              const signo = tipoMovimiento === "DEVOLUCION" ? -1 : 1;
-              const subtotal = kg * precio * signo;
+            <div className="flex justify-between items-center">
+              <h2 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                Productos / Calibres
+              </h2>
+              <button
+                type="button"
+                onClick={agregarRenglonExtra}
+                className="text-xs bg-emerald-50 text-emerald-700 border border-emerald-300 px-2.5 py-1 rounded-lg font-bold"
+              >
+                + Otro producto
+              </button>
+            </div>
 
+            {productos.map((prod) => {
+              const kg = Number(kilosPorProducto[prod.id]) || 0;
+              const precio = Number(preciosPorProducto[prod.id]) || 0;
               return (
                 <div
                   key={prod.id}
-                  className="p-2 border border-slate-100 rounded-lg bg-slate-50/60 space-y-1"
+                  className="p-2 border border-slate-100 rounded-lg bg-slate-50/50 space-y-1"
                 >
-                  <div className="flex justify-between items-center text-sm font-semibold">
+                  <div className="flex justify-between items-center text-sm font-semibold text-slate-800">
                     <span>{prod.nombre}</span>
                     <span className="text-emerald-700 font-bold">
-                      ${subtotal.toFixed(2)}
+                      ${(kg * precio).toFixed(2)}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
@@ -697,178 +514,173 @@ export default function App() {
                         step="0.1"
                         placeholder="0.0"
                         value={kilosPorProducto[prod.id] ?? ""}
-                        onChange={(e) => handleKilosChange(prod.id, e.target.value)}
-                        className="w-full p-1.5 text-base bg-white border-2 border-emerald-500/60 rounded text-right font-bold"
+                        onChange={(e) =>
+                          setKilosPorProducto((prev) => ({ ...prev, [prod.id]: e.target.value }))
+                        }
+                        className="w-full p-1.5 text-base bg-white border-2 border-emerald-500/60 rounded text-right font-bold text-emerald-900"
                       />
                     </div>
                   </div>
                 </div>
               );
             })}
+
+            {/* Renglones extra de productos */}
+            {productosExtra.map((item) => (
+              <div
+                key={item.id}
+                className="p-2.5 border border-emerald-200 rounded-lg bg-emerald-50/40 space-y-2"
+              >
+                <div className="flex justify-between items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="Nombre del producto extra"
+                    value={item.nombre}
+                    onChange={(e) => actualizarRenglonExtra(item.id, "nombre", e.target.value)}
+                    className="flex-1 p-1.5 text-sm bg-white border border-slate-300 rounded font-semibold"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => eliminarRenglonExtra(item.id)}
+                    className="text-xs text-red-600 font-bold px-2 py-1"
+                  >
+                    Quitar
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <span className="text-[10px] text-slate-500">Precio/kg ($)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      placeholder="0.00"
+                      value={item.precio_kilo}
+                      onChange={(e) =>
+                        actualizarRenglonExtra(item.id, "precio_kilo", e.target.value)
+                      }
+                      className="w-full p-1.5 text-sm bg-white border border-slate-300 rounded text-right"
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-700">Kilos</span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      placeholder="0.0"
+                      value={item.kilos}
+                      onChange={(e) => actualizarRenglonExtra(item.id, "kilos", e.target.value)}
+                      className="w-full p-1.5 text-sm bg-white border border-emerald-400 rounded text-right font-bold"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Múltiples fotos y documentos */}
+          <div className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-2.5">
+            <h2 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+              Fotos y Documentos Adjuntos ({fotosBorrador.length})
+            </h2>
+
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={tipoDocActual}
+                onChange={(e) => setTipoDocActual(e.target.value)}
+                className="p-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-semibold"
+              >
+                <option value="PRODUCTO">Foto Producto</option>
+                <option value="RECIBO">Recibo de Compra</option>
+                <option value="GARANTIA">Garantía</option>
+                <option value="FACTURA">Factura</option>
+                <option value="OTRO">Otro Documento</option>
+              </select>
+
+              <input
+                type="text"
+                placeholder="Etiqueta (ej. Caja 1, Recibo)"
+                value={etiquetaDocActual}
+                onChange={(e) => setEtiquetaDocActual(e.target.value)}
+                className="p-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <label className="block w-full text-center bg-slate-100 hover:bg-slate-200 border border-dashed border-slate-400 text-slate-700 font-semibold py-2 rounded-lg text-xs cursor-pointer">
+              + Tomar o seleccionar foto/documento
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleAgregarFoto}
+                className="hidden"
+              />
+            </label>
+
+            {fotosBorrador.length > 0 && (
+              <div className="grid grid-cols-3 gap-2 pt-1">
+                {fotosBorrador.map((f) => (
+                  <div
+                    key={f.id}
+                    className="border border-slate-200 rounded-lg p-1 bg-slate-50 flex flex-col gap-1"
+                  >
+                    <img
+                      src={f.previewUrl}
+                      alt={f.tipo_documento}
+                      className="w-full h-16 object-cover rounded"
+                    />
+                    <div className="text-[10px] font-bold text-slate-700 truncate">
+                      {f.tipo_documento}
+                    </div>
+                    {f.etiqueta && (
+                      <div className="text-[10px] text-slate-500 truncate">{f.etiqueta}</div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => quitarFotoBorrador(f.id)}
+                      className="text-[10px] text-red-600 font-bold text-center"
+                    >
+                      Eliminar
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="sticky bottom-0 bg-white p-3 border-t border-slate-200 shadow-lg rounded-xl flex items-center justify-between gap-3">
             <div>
-              <div className="text-[11px] text-slate-500 font-semibold">Total nota</div>
+              <div className="text-xs text-slate-500 font-semibold">Total</div>
               <div className="text-xl font-extrabold text-emerald-800">
                 ${calcularTotalNota().toFixed(2)}
               </div>
             </div>
             <button
               type="submit"
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 px-5 rounded-xl text-sm shadow"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 px-6 rounded-xl text-base shadow"
             >
-              Guardar {tipoMovimiento === "DEVOLUCION" ? "Devolucion" : "Compra"}
+              Guardar Nota
             </button>
           </div>
         </form>
       )}
 
-      {tab === "caja" && (
-        <div className="p-3.5 space-y-3">
-          <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-1.5 text-xs">
-            <div className="font-bold text-slate-700 text-sm">
-              Arqueo en Calle - {usuarioActivo.nombre}
-            </div>
-            <div className="flex justify-between">
-              <span>Entradas / Fondos / Ventas ef.:</span>
-              <span className="font-semibold text-emerald-700">
-                +${efectivoInfo.entradas.toFixed(2)}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span>Compras aguacate pagadas en efectivo:</span>
-              <span className="font-semibold text-rose-600">
-                -${efectivoInfo.salidasComprasEfectivo.toFixed(2)}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span>Gastos caja chica pagados en efectivo:</span>
-              <span className="font-semibold text-rose-600">
-                -${efectivoInfo.salidasGastosEfectivo.toFixed(2)}
-              </span>
-            </div>
-            <div className="flex justify-between border-t pt-1.5 text-sm font-extrabold text-slate-900">
-              <span>Efectivo disponible en mano:</span>
-              <span>${efectivoInfo.disponible.toFixed(2)}</span>
-            </div>
-          </div>
-
-          {gastosPendientes.length > 0 && (
-            <div className="bg-amber-50/70 p-3 rounded-xl border border-amber-200 shadow-sm space-y-2">
-              <h2 className="text-xs font-extrabold text-amber-800 uppercase">
-                Gastos Pendientes de Pago ({gastosPendientes.length})
-              </h2>
-              {gastosPendientes.map((g) => (
-                <div
-                  key={g.id}
-                  className="bg-white p-2.5 rounded-lg border border-amber-200 space-y-1.5 text-xs"
-                >
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <div className="font-bold text-slate-800 capitalize">
-                        {g.categoria}: {g.concepto}
-                      </div>
-                      <div className="text-[11px] text-slate-600 font-medium">
-                        Proveedor: <b>{g.proveedor_nombre || "Sin especificar"}</b>
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {g.folio} - {g.fecha} - {g.usuario_nombre} - {g.condicion || "CONTADO"} -{" "}
-                        {g.metodo_pago}
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-sm font-extrabold text-amber-700">
-                        ${Number(g.monto).toFixed(2)}
-                      </div>
-                      <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-1.5 py-0.5 rounded">
-                        PENDIENTE
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleMarcarGastoPagado(g.id)}
-                      className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-1.5 rounded-lg text-xs"
-                    >
-                      Marcar como Pagado
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setItemParaCancelar({ tipo: "gasto", item: g });
-                        setRazonCancelacion("");
-                      }}
-                      className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 font-semibold text-xs"
-                    >
-                      Cancelar
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <form
-            onSubmit={handleGuardarGastoCajaChica}
-            className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-2.5"
-          >
-            <h2 className="text-xs font-bold text-slate-600 uppercase">
-              Registrar Gasto de Caja Chica
+      {tab === "gasto" && (
+        <form onSubmit={handleGuardarGasto} className="p-4 space-y-3">
+          <div className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-3">
+            <h2 className="text-xs font-bold text-slate-500 uppercase">
+              Gasto de Caja Chica
             </h2>
 
-            <div>
-              <label className="text-xs font-semibold text-slate-600">Proveedor</label>
-              <input
-                type="text"
-                list="lista-proveedores"
-                placeholder="Nombre del proveedor o comercio"
-                value={proveedorGasto}
-                onChange={(e) => setProveedorGasto(e.target.value)}
-                className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="text-xs font-semibold text-slate-600">Categoria</label>
-                <select
-                  value={categoriaGasto}
-                  onChange={(e) => setCategoriaGasto(e.target.value)}
-                  className="w-full mt-1 p-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold capitalize"
-                >
-                  {CATEGORIAS_GASTO.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-semibold text-slate-600">Condicion</label>
-                <select
-                  value={condicionGasto}
-                  onChange={(e) => handleCondicionGastoChange(e.target.value)}
-                  className="w-full mt-1 p-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold"
-                >
-                  <option value="CONTADO">Contado</option>
-                  <option value="CREDITO">Credito</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-xs font-semibold text-slate-600">Metodo de Pago</label>
-                <select
-                  value={metodoGasto}
-                  onChange={(e) => handleMetodoGastoChange(e.target.value)}
-                  className="w-full mt-1 p-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold"
-                >
-                  <option value="EFECTIVO">Efectivo</option>
-                  <option value="TRANSFERENCIA">Transferencia</option>
-                </select>
+                <label className="text-xs font-semibold text-slate-600">Fecha</label>
+                <input
+                  type="date"
+                  max={hoyISO}
+                  value={gastoFecha}
+                  onChange={(e) => setGastoFecha(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+                />
               </div>
               <div>
                 <label className="text-xs font-semibold text-slate-600">Monto ($)</label>
@@ -876,306 +688,167 @@ export default function App() {
                   type="number"
                   step="0.5"
                   placeholder="0.00"
-                  value={montoGasto}
-                  onChange={(e) => setMontoGasto(e.target.value)}
-                  className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg font-bold text-right"
+                  value={gastoMonto}
+                  onChange={(e) => setGastoMonto(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg font-bold"
                 />
               </div>
             </div>
 
-            <div>
-              <label className="text-xs font-semibold text-slate-600">Concepto</label>
-              <input
-                type="text"
-                placeholder="Ej. Comida cuadrilla, llanta, taller..."
-                value={conceptoGasto}
-                onChange={(e) => setConceptoGasto(e.target.value)}
-                className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
-              />
+            {esGastoRetroactivo && (
+              <div className="bg-amber-50 border border-amber-300 p-2.5 rounded-lg">
+                <label className="text-xs font-bold text-amber-900">
+                  Motivo de fecha retroactiva (obligatorio)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Motivo del gasto en fecha pasada"
+                  value={gastoMotivoRetro}
+                  onChange={(e) => setGastoMotivoRetro(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm bg-white border border-amber-400 rounded-lg"
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-xs font-semibold text-slate-600">Categoría</label>
+                <select
+                  value={gastoCategoria}
+                  onChange={(e) => setGastoCategoria(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm bg-slate-50 border border-slate-300 rounded-lg font-semibold"
+                >
+                  <option value="COMBUSTIBLE">Combustible</option>
+                  <option value="COMIDAS">Comidas</option>
+                  <option value="REFACCIONES">Refacciones</option>
+                  <option value="MANIOBRAS">Maniobras</option>
+                  <option value="OTROS">Otros</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-600">Método de Pago</label>
+                <select
+                  value={gastoMetodoPago}
+                  onChange={(e) => setGastoMetodoPago(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm bg-slate-50 border border-slate-300 rounded-lg font-semibold"
+                >
+                  <option value="EFECTIVO">Efectivo</option>
+                  <option value="TRANSFERENCIA">Transferencia</option>
+                </select>
+              </div>
             </div>
 
-            <label className="flex items-center gap-2 pt-1 text-xs font-semibold text-slate-700 cursor-pointer">
+            <input
+              type="text"
+              placeholder="Proveedor / establecimiento (opcional)"
+              value={gastoProveedor}
+              onChange={(e) => setGastoProveedor(e.target.value)}
+              className="w-full p-2 text-sm border border-slate-300 rounded-lg"
+            />
+
+            <input
+              type="text"
+              placeholder="Descripción del gasto"
+              value={gastoDescripcion}
+              onChange={(e) => setGastoDescripcion(e.target.value)}
+              className="w-full p-2 text-sm border border-slate-300 rounded-lg"
+            />
+
+            <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
               <input
                 type="checkbox"
-                checked={pagadoAlInstante}
-                onChange={(e) => setPagadoAlInstante(e.target.checked)}
-                className="w-4 h-4 accent-emerald-600 rounded"
+                checked={gastoRequiereFactura}
+                onChange={(e) => setGastoRequiereFactura(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600"
               />
-              <span>
-                Marcar como pagado al instante (si no, queda <b>PENDIENTE</b> para pagar despues)
-              </span>
+              <span>Requiere factura (pendiente de recibir)</span>
             </label>
-
-            <div>
-              <label className="block w-full text-center bg-slate-100 hover:bg-slate-200 border border-dashed border-slate-400 text-slate-700 font-semibold py-2 px-3 rounded-xl text-xs cursor-pointer">
-                {fotoGastoPreview
-                  ? "Cambiar foto de recibo / ticket"
-                  : "Tomar foto de recibo / ticket"}
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  className="hidden"
-                  onChange={(e) => handleSeleccionarFoto(e, "gasto")}
-                />
-              </label>
-              {fotoGastoPreview && (
-                <img
-                  src={fotoGastoPreview}
-                  alt="Recibo de caja chica"
-                  className="mt-2 w-full h-32 object-cover rounded-lg border border-slate-200"
-                />
-              )}
-            </div>
 
             <button
               type="submit"
-              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-sm shadow"
+              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl text-sm shadow"
             >
               Guardar Gasto
             </button>
-          </form>
-
-          <form
-            onSubmit={handleRegistrarEfectivo}
-            className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-2"
-          >
-            <h2 className="text-xs font-bold text-slate-600 uppercase">
-              Fondo / Efectivo de Ventas en Calle
-            </h2>
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={tipoEfectivoMov}
-                onChange={(e) => setTipoEfectivoMov(e.target.value)}
-                className="p-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold"
-              >
-                <option value="FONDO_INICIAL">Fondo inicial</option>
-                <option value="VENTA_EFECTIVO">Efectivo de ventas</option>
-                <option value="RETIRO">Entrega / Retiro</option>
-              </select>
-              <input
-                type="number"
-                step="0.5"
-                placeholder="Monto ($)"
-                value={montoEfectivoMov}
-                onChange={(e) => setMontoEfectivoMov(e.target.value)}
-                className="p-2 border border-slate-300 rounded-lg text-sm font-bold"
-              />
-            </div>
-            <input
-              type="text"
-              placeholder="Nota o referencia (opcional)"
-              value={conceptoEfectivoMov}
-              onChange={(e) => setConceptoEfectivoMov(e.target.value)}
-              className="w-full p-2 border border-slate-300 rounded-lg text-xs"
-            />
-            <button
-              type="submit"
-              className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-2 rounded-xl text-xs"
-            >
-              Registrar Movimiento de Efectivo
-            </button>
-          </form>
-
-          <div className="space-y-1.5">
-            <h3 className="text-xs font-bold text-slate-500 uppercase">
-              Ultimos Gastos Registrados
-            </h3>
-            {gastosRecientes.map((g) => {
-              const estaCancelado = g.cancelado || g.estado_pago === "CANCELADA";
-              return (
-                <div
-                  key={g.id}
-                  className={`p-2.5 rounded-lg border text-xs space-y-1.5 ${
-                    estaCancelado
-                      ? "bg-rose-50/40 border-rose-200 opacity-85"
-                      : "bg-white border-slate-200"
-                  }`}
-                >
-                  <div className="flex justify-between items-center">
-                    <div>
-                      <div
-                        className={`font-bold capitalize ${
-                          estaCancelado ? "line-through text-slate-500" : "text-slate-800"
-                        }`}
-                      >
-                        {g.categoria}: {g.concepto}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {g.folio} - {g.proveedor_nombre || "Sin prov."} - {g.usuario_nombre} -{" "}
-                        {g.metodo_pago}
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div
-                        className={`font-extrabold ${
-                          estaCancelado ? "line-through text-slate-400" : "text-rose-600"
-                        }`}
-                      >
-                        -${Number(g.monto).toFixed(2)}
-                      </div>
-                      <span
-                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                          estaCancelado
-                            ? "bg-rose-100 text-rose-800"
-                            : (g.estado_pago || "PAGADA") === "PAGADA"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : "bg-amber-100 text-amber-800"
-                        }`}
-                      >
-                        {estaCancelado ? "CANCELADA" : g.estado_pago || "PAGADA"}
-                      </span>
-                    </div>
-                  </div>
-
-                  {estaCancelado ? (
-                    <div className="text-[11px] text-rose-700 bg-rose-100/70 border border-rose-200 px-2 py-1 rounded">
-                      <b>Razon de cancelacion:</b>{" "}
-                      {g.razon_cancelacion || "Sin razon especificada"}
-                      {g.fecha_cancelacion ? ` (${g.fecha_cancelacion})` : ""}
-                    </div>
-                  ) : (
-                    <div className="flex justify-end pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setItemParaCancelar({ tipo: "gasto", item: g });
-                          setRazonCancelacion("");
-                        }}
-                        className="text-[11px] text-rose-600 hover:underline font-semibold"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
           </div>
-        </div>
-      )}
-
-      {tab === "pendientes" && (
-        <div className="p-3.5 space-y-2.5">
-          {comprasPendientes.length === 0 ? (
-            <div className="bg-white p-6 rounded-xl text-center text-slate-400 text-sm">
-              No hay compras pendientes a credito.
-            </div>
-          ) : (
-            comprasPendientes.map((c) => (
-              <div
-                key={c.id}
-                className="bg-white p-3.5 rounded-xl border border-amber-200 shadow-sm space-y-2"
-              >
-                <div className="flex justify-between items-start">
-                  <div>
-                    <span className="text-xs font-bold text-slate-400">{c.folio}</span>
-                    <h3 className="font-bold text-slate-800 text-sm">{c.proveedor_nombre}</h3>
-                    <p className="text-xs text-slate-500">
-                      {c.fecha} - {c.metodo_pago} - {c.usuario_nombre}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-base font-extrabold text-amber-600">
-                      ${Number(c.total).toFixed(2)}
-                    </span>
-                    <div className="text-[10px] bg-amber-100 text-amber-800 font-bold px-1.5 py-0.5 rounded mt-1">
-                      {c.estado_pago}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleMarcarPagada(c.id)}
-                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 rounded-lg text-xs"
-                >
-                  Marcar como Pagada
-                </button>
-              </div>
-            ))
-          )}
-        </div>
+        </form>
       )}
 
       {tab === "historial" && (
-        <div className="p-3.5 space-y-2">
-          {historialCompras.length === 0 ? (
+        <div className="p-4 space-y-3">
+          <div className="flex justify-between items-center">
+            <span className="text-xs font-bold text-slate-500 uppercase">
+              Compras Registradas
+            </span>
+            <button
+              type="button"
+              onClick={() => setSoloPendientesFactura((prev) => !prev)}
+              className={`text-xs px-3 py-1 rounded-full font-bold border ${
+                soloPendientesFactura
+                  ? "bg-amber-500 text-white border-amber-600"
+                  : "bg-white text-slate-700 border-slate-300"
+              }`}
+            >
+              {soloPendientesFactura ? "Mostrando: Pendientes Factura" : "Filtrar Pendientes Factura"}
+            </button>
+          </div>
+
+          {comprasVisibles.length === 0 ? (
             <div className="bg-white p-6 rounded-xl text-center text-slate-400 text-sm">
-              Sin movimientos registrados todavia.
+              No hay compras para mostrar.
             </div>
           ) : (
-            historialCompras.map((c) => {
-              const estaCancelada = c.cancelado || c.estado_pago === "CANCELADA";
-              return (
-                <div
-                  key={c.id}
-                  className={`p-3 rounded-lg border text-xs space-y-1.5 ${
-                    estaCancelada
-                      ? "bg-rose-50/40 border-rose-200 opacity-85"
-                      : "bg-white border-slate-200"
-                  }`}
-                >
-                  <div className="flex justify-between items-center">
-                    <div>
-                      <div
-                        className={`font-bold ${
-                          estaCancelada ? "line-through text-slate-500" : "text-slate-800"
-                        }`}
-                      >
-                        {c.proveedor_nombre}{" "}
-                        <span className="text-[10px] font-semibold text-slate-500">
-                          ({c.tipo_movimiento})
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {c.folio} - {c.fecha} - {c.usuario_nombre} - {c.metodo_pago}
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div
-                        className={`font-bold ${
-                          estaCancelada ? "line-through text-slate-400" : "text-slate-900"
-                        }`}
-                      >
-                        ${Number(c.total).toFixed(2)}
-                      </div>
-                      <span
-                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                          estaCancelada
-                            ? "bg-rose-100 text-rose-800"
-                            : c.estado_pago === "PAGADA"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : "bg-amber-100 text-amber-800"
-                        }`}
-                      >
-                        {estaCancelada ? "CANCELADA" : c.estado_pago}
-                      </span>
+            comprasVisibles.map((c) => (
+              <div
+                key={c.id}
+                className="bg-white p-3 rounded-xl border border-slate-200 space-y-2 text-sm"
+              >
+                <div className="flex justify-between items-start">
+                  <div>
+                    <div className="font-bold text-slate-800">{c.proveedor_nombre}</div>
+                    <div className="text-xs text-slate-500">
+                      {c.folio} • {c.fecha} • {c.metodo_pago}
                     </div>
                   </div>
+                  <div className="text-right">
+                    <div className="font-bold text-slate-900">${Number(c.total || 0).toFixed(2)}</div>
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        c.cancelado
+                          ? "bg-red-100 text-red-700"
+                          : c.estado_pago === "PAGADA"
+                          ? "bg-emerald-100 text-emerald-800"
+                          : "bg-amber-100 text-amber-800"
+                      }`}
+                    >
+                      {c.cancelado ? "CANCELADA" : c.estado_pago}
+                    </span>
+                  </div>
+                </div>
 
-                  {estaCancelada ? (
-                    <div className="text-[11px] text-rose-700 bg-rose-100/70 border border-rose-200 px-2 py-1 rounded">
-                      <b>Razon de cancelacion:</b>{" "}
-                      {c.razon_cancelacion || "Sin razon especificada"}
-                      {c.fecha_cancelacion ? ` (${c.fecha_cancelacion})` : ""}
-                    </div>
-                  ) : (
-                    <div className="flex justify-end pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setItemParaCancelar({ tipo: "compra", item: c });
-                          setRazonCancelacion("");
-                        }}
-                        className="text-[11px] text-rose-600 hover:underline font-semibold"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
+                <div className="flex flex-wrap gap-1.5 items-center">
+                  {c.es_retroactivo && (
+                    <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
+                      Retroactiva: {c.motivo_retroactivo}
+                    </span>
+                  )}
+                  {c.estado_factura === "PENDIENTE_FACTURA" && (
+                    <button
+                      type="button"
+                      onClick={() => handleMarcarFactura(c.id)}
+                      className="text-[11px] bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-lg font-bold"
+                    >
+                      Pendiente Factura — Marcar recibida
+                    </button>
+                  )}
+                  {c.estado_factura === "FACTURADA" && (
+                    <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
+                      Facturada {c.folio_factura ? `#${c.folio_factura}` : ""}
+                    </span>
                   )}
                 </div>
-              );
-            })
+              </div>
+            ))
           )}
         </div>
       )}
@@ -1183,13 +856,14 @@ export default function App() {
       {ultimaCompra && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-xl">
-            <h3 className="font-bold text-lg text-emerald-800">Registro Guardado</h3>
+            <h3 className="font-bold text-lg text-emerald-800">¡Nota Guardada!</h3>
             <p className="text-sm text-slate-600">
-              Folio: <b>{ultimaCompra.compra.folio}</b> ({ultimaCompra.compra.tipo_movimiento})
+              Folio: <b>{ultimaCompra.compra.folio}</b>
               <br />
-              Responsable: <b>{ultimaCompra.compra.usuario_nombre}</b>
+              Fecha operación: <b>{ultimaCompra.compra.fecha}</b>
               <br />
-              Total: <b>${Number(ultimaCompra.compra.total).toFixed(2)}</b>
+              Total: <b>${Number(ultimaCompra.compra.total || 0).toFixed(2)}</b> (
+              {ultimaCompra.compra.metodo_pago})
             </p>
 
             <a
@@ -1200,7 +874,7 @@ export default function App() {
               )}
               target="_blank"
               rel="noopener noreferrer"
-              className="block w-full text-center bg-green-500 hover:bg-green-600 text-white font-bold py-3 rounded-xl text-sm shadow"
+              className="block w-full text-center bg-green-500 hover:bg-green-600 text-white font-bold py-3 rounded-xl text-base shadow"
             >
               Enviar por WhatsApp
             </a>
@@ -1208,58 +882,11 @@ export default function App() {
             <button
               type="button"
               onClick={() => setUltimaCompra(null)}
-              className="w-full text-center py-2 text-xs text-slate-500 font-semibold"
+              className="w-full text-center py-2 text-sm text-slate-500 font-semibold"
             >
               Cerrar y continuar
             </button>
           </div>
-        </div>
-      )}
-
-      {itemParaCancelar && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
-          <form
-            onSubmit={handleConfirmarCancelacion}
-            className="bg-white rounded-2xl p-5 max-w-sm w-full space-y-3 shadow-xl"
-          >
-            <h3 className="font-bold text-base text-rose-700">
-              Cancelar {itemParaCancelar.item.folio}
-            </h3>
-            <p className="text-xs text-slate-600">
-              El movimiento quedara registrado como <b>CANCELADA</b> con su razon. Despues podras crear uno nuevo si necesitas corregirlo.
-            </p>
-            <div>
-              <label className="text-xs font-semibold text-slate-700">
-                Razon de cancelacion (obligatoria)
-              </label>
-              <textarea
-                rows={2}
-                required
-                placeholder="Ej. Kilos mal capturados, proveedor equivocado, transferencia duplicada..."
-                value={razonCancelacion}
-                onChange={(e) => setRazonCancelacion(e.target.value)}
-                className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setItemParaCancelar(null);
-                  setRazonCancelacion("");
-                }}
-                className="flex-1 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-600"
-              >
-                Volver
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
-              >
-                Confirmar Cancelacion
-              </button>
-            </div>
-          </form>
         </div>
       )}
     </div>

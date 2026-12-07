@@ -383,3 +383,34 @@ export function construirEnlaceWhatsApp(compra, detalles, telefonoDestino = "") 
 
   return `${baseUrl}?text=${encodeURIComponent(texto)}`;
 }
+
+export function validarFechaOperacion(fechaOperacion, motivoRetroactivo = "") {
+  const hoyISO = new Date().toISOString().slice(0, 10);
+  const fechaFinal = (fechaOperacion || hoyISO).trim();
+
+  if (fechaFinal > hoyISO) {
+    throw new Error("No se permiten fechas futuras.");
+  }
+
+  const esRetroactivo = fechaFinal < hoyISO;
+  if (esRetroactivo && !String(motivoRetroactivo).trim()) {
+    throw new Error("Para movimientos con fecha pasada, el motivo es obligatorio.");
+  }
+
+  return {
+    fecha: fechaFinal,
+    fecha_captura: new Date().toISOString(),
+    es_retroactivo: esRetroactivo,
+    motivo_retroactivo: esRetroactivo ? String(motivoRetroactivo).trim() : ""
+  };
+}
+
+export async function marcarFacturaRecibida(tipo, id, folioFactura = "") {
+  const tabla = tipo === "compra" ? db.compras : db.gastos_caja_chica;
+  await tabla.update(id, {
+    estado_factura: "FACTURADA",
+    folio_factura: String(folioFactura || "").trim(),
+    synced: false,
+    updated_at: new Date().toISOString()
+  });
+}

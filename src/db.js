@@ -2,19 +2,20 @@ import Dexie from "dexie";
 
 export const db = new Dexie("PuntoCompraCajaChicaDB");
 
-db.version(4).stores({
+db.version(5).stores({
   usuarios: "id, nombre, pin, rol, activo",
   productos: "id, nombre, precio_base_hoy, orden",
   proveedores: "id, nombre, telefono_wa, dias_credito, saldo_pendiente, activo",
   compras:
-    "id, folio, fecha, usuario_id, usuario_nombre, proveedor_id, proveedor_nombre, tipo_movimiento, condicion, metodo_pago, estado_pago, fecha_pago, total, cancelado, razon_cancelacion, fecha_cancelacion, cancelado_por, foto_url, synced, updated_at",
+    "id, folio, fecha, proveedor_id, proveedor_nombre, tipo_movimiento, condicion, metodo_pago, estado_pago, fecha_pago, total, cancelado, requiere_factura, estado_factura, es_retroactivo, synced, updated_at",
   detalle_compras:
     "id, compra_id, producto_id, producto_nombre, kilos, precio_kilo, subtotal",
   gastos_caja_chica:
-    "id, folio, fecha, usuario_id, usuario_nombre, proveedor_nombre, categoria, concepto, monto, condicion, metodo_pago, estado_pago, fecha_pago, cancelado, razon_cancelacion, fecha_cancelacion, cancelado_por, foto_url, synced, updated_at",
+    "id, folio, fecha, usuario_id, proveedor_nombre, categoria, condicion, metodo_pago, estado_pago, cancelado, requiere_factura, estado_factura, es_retroactivo, synced, updated_at",
   flujo_efectivo:
-    "id, fecha, usuario_id, usuario_nombre, tipo, concepto, monto, synced",
-  fotos_adjuntas: "id, referencia_id, tipo_referencia, fecha, synced, foto_url"
+    "id, fecha, usuario_id, tipo, monto, synced, updated_at",
+  fotos_adjuntas:
+    "id, referencia_id, tipo_referencia, tipo_documento, fecha, synced"
 });
 
 const PRODUCTOS_INICIALES = [
@@ -61,3 +62,11 @@ export async function actualizarPrecioProducto(productoId, nuevoPrecio) {
     precio_base_hoy: Number(nuevoPrecio) || 0
   });
 }
+
+export async function inicializarCatalogo() {
+  const count = await db.productos.count();
+  if (count === 0) {
+    await db.productos.bulkAdd(PRODUCTOS_INICIALES);
+  }
+}
+
