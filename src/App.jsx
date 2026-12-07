@@ -4,6 +4,7 @@ import {
   registrarOperacionAguacate,
   registrarGastoCajaChica,
   marcarFacturaRecibida,
+  aprobarMovimientoRetroactivo,
   construirEnlaceWhatsApp
 } from "./operaciones";
 import { sincronizarConSupabase, exportarComprasCSVParaOdoo } from "./sync";
@@ -283,6 +284,11 @@ export default function App() {
     await marcarFacturaRecibida("compra", compraId, folio);
     await cargarDatos();
   }
+  
+  async function handleAprobarRetroactivo(tablaNombre, id) {
+  await aprobarMovimientoRetroactivo(tablaNombre, id);
+  await cargarDatos();
+}
 
   async function handleSincronizar() {
     setSyncStatus({ syncing: true, msg: "Sincronizando con Supabase..." });
@@ -846,6 +852,20 @@ export default function App() {
                       Facturada {c.folio_factura ? `#${c.folio_factura}` : ""}
                     </span>
                   )}
+				  {c.estado_revision_admin === "PENDIENTE_REVISION_ADMIN" && (
+					<div className="flex flex-wrap items-center gap-1.5 w-full pt-0.5">
+					  <span className="text-[10px] bg-orange-100 text-orange-900 border border-orange-300 px-2 py-0.5 rounded font-bold">
+					    Pendiente revisión admin
+					  </span>
+					  <button
+						type="button"
+						onClick={() => handleAprobarRetroactivo("compras", c.id)}
+						className="text-[11px] bg-slate-800 hover:bg-slate-900 text-white px-2.5 py-1 rounded-lg font-bold"
+					  >
+						Marcar revisado (Admin)
+					  </button>
+					</div>
+				  )}
                 </div>
               </div>
             ))

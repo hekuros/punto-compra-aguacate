@@ -398,10 +398,11 @@ export function validarFechaOperacion(fechaOperacion, motivoRetroactivo = "") {
   }
 
   return {
-    fecha: fechaFinal,
-    fecha_captura: new Date().toISOString(),
-    es_retroactivo: esRetroactivo,
-    motivo_retroactivo: esRetroactivo ? String(motivoRetroactivo).trim() : ""
+  fecha: fechaFinal,
+  fecha_captura: new Date().toISOString(),
+  es_retroactivo: esRetroactivo,
+  motivo_retroactivo: esRetroactivo ? String(motivoRetroactivo).trim() : "",
+  estado_revision_admin: esRetroactivo ? "PENDIENTE_REVISION_ADMIN" : "APROBADO"
   };
 }
 
@@ -410,6 +411,15 @@ export async function marcarFacturaRecibida(tipo, id, folioFactura = "") {
   await tabla.update(id, {
     estado_factura: "FACTURADA",
     folio_factura: String(folioFactura || "").trim(),
+    synced: false,
+    updated_at: new Date().toISOString()
+  });
+}
+
+export async function aprobarMovimientoRetroactivo(tablaNombre, id) {
+  const tabla = tablaNombre === "gastos_caja_chica" ? db.gastos_caja_chica : db.compras;
+  await tabla.update(id, {
+    estado_revision_admin: "APROBADO",
     synced: false,
     updated_at: new Date().toISOString()
   });
