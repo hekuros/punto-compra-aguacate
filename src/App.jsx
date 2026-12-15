@@ -4,6 +4,8 @@ import React, { useState, useEffect, useRef } from "react";
 import QRCode from "qrcode";
 import { db, inicializarDatosLocales, actualizarPrecioProducto } from "./db";
 import {
+		registrarRetiroDesdePDV,
+  registrarRecepcionCajaGeneral,
   autenticarUsuarioPorPin,
   obtenerOCrearProveedor,
   registrarOperacionAguacate,
@@ -87,7 +89,19 @@ export default function App() {
   );
   const hoyISO = new Date().toISOString().slice(0, 10);
 
-  const [tab, setTab] = useState("nueva");
+  // Salida de efectivo desde PDV hacia este sistema
+		const [pdvMonto, setPdvMonto] = useState("");
+		const [pdvReferencia, setPdvReferencia] = useState("");
+		const [pdvMotivo, setPdvMotivo] = useState("");
+		const [pdvFecha, setPdvFecha] = useState(hoyISO);
+
+		// Recepción de efectivo desde caja general del negocio (Admin)
+		const [cajaGenMonto, setCajaGenMonto] = useState("");
+		const [cajaGenReferencia, setCajaGenReferencia] = useState("");
+		const [cajaGenMotivo, setCajaGenMotivo] = useState("");
+		const [cajaGenFecha, setCajaGenFecha] = useState(hoyISO);
+		
+		const [tab, setTab] = useState("nueva");
   const [usuarios, setUsuarios] = useState([]);
   const [usuarioActual, setUsuarioActual] = useState(null);
 
@@ -473,7 +487,53 @@ export default function App() {
     }
   }
 
-  async function handleAltaProveedorTab(e) {
+  async function handleRegistrarRetiroPDV(e) {
+			e.preventDefault();
+			try {
+					const mov = await registrarRetiroDesdePDV({
+							usuario: usuarioActual,
+							monto: Number(pdvMonto) || 0,
+							referenciaExterna: pdvReferencia,
+							motivo: pdvMotivo,
+							fechaOperacion: pdvFecha
+					});
+					setPdvMonto("");
+					setPdvReferencia("");
+					setPdvMotivo("");
+					setPdvFecha(hoyISO);
+					alert(
+							`Salida desde PDV registrada (+$${Number(mov.monto).toFixed(2)}) en tu caja.`
+					);
+					await cargarDatos();
+			} catch (err) {
+					alert(err.message);
+			}
+		}
+
+		async function handleRegistrarRecepcionCajaGeneral(e) {
+				e.preventDefault();
+				try {
+						const mov = await registrarRecepcionCajaGeneral({
+								usuario: usuarioActual,
+								monto: Number(cajaGenMonto) || 0,
+								referenciaExterna: cajaGenReferencia,
+								motivo: cajaGenMotivo,
+								fechaOperacion: cajaGenFecha
+						});
+						setCajaGenMonto("");
+						setCajaGenReferencia("");
+						setCajaGenMotivo("");
+						setCajaGenFecha(hoyISO);
+						alert(
+								`Recepción desde Caja General registrada (+$${Number(mov.monto).toFixed(2)}).`
+						);
+						await cargarDatos();
+				} catch (err) {
+						alert(err.message);
+				}
+		}
+		
+		async function handleAltaProveedorTab(e) {
     e.preventDefault();
     const prov = await handleCrearProveedorRapido(nuevoProvNombre, nuevoProvTel);
     if (prov) {
@@ -1506,6 +1566,17 @@ export default function App() {
         >
           Historial
         </button>
+								<button
+          type="button"
+          onClick={() => setTab("reportes")}
+          className={`flex-1 py-3 px-2 font-semibold border-b-2 whitespace-nowrap ${
+            tab === "reportes"
+              ? "border-emerald-600 text-emerald-700"
+              : "border-transparent text-slate-500"
+          }`}
+        >
+          Reportes
+        </button>
       </div>
 
       {tab === "nueva" && (
@@ -2129,6 +2200,7 @@ export default function App() {
             <h2 className="font-bold text-slate-600 uppercase">
               Corte de Caja — {usuarioActual.nombre}
             </h2>
+												
             <div className="flex justify-between">
               <span className="text-slate-600">Entradas / Fondos:</span>
               <span className="font-bold">
@@ -2180,6 +2252,140 @@ export default function App() {
               </span>
             </div>
           </div>
+
+										<form
+											onSubmit={handleRegistrarRetiroPDV}
+											className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-2.5"
+										>
+											<h2 className="text-xs font-bold text-slate-600 uppercase">
+													Registrar Salida de Efectivo desde PDV
+											</h2>
+											<div className="grid grid-cols-2 gap-2">
+													<div>
+															<label className="text-xs font-semibold text-slate-600">
+																	Monto ($)
+															</label>
+															<input
+																	type="number"
+																	step="0.5"
+																	placeholder="0.00"
+																	value={pdvMonto}
+																	onChange={(e) => setPdvMonto(e.target.value)}
+																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg font-bold"
+															/>
+													</div>
+													<div>
+															<label className="text-xs font-semibold text-slate-600">
+																	Fecha
+															</label>
+															<input
+																	type="date"
+																	max={hoyISO}
+																	value={pdvFecha}
+																	onChange={(e) => setPdvFecha(e.target.value)}
+																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+															/>
+													</div>
+											</div>
+											<div>
+													<label className="text-xs font-semibold text-slate-600">
+															Referencia / Folio / Sesión PDV
+													</label>
+													<input
+															type="text"
+															placeholder="Ej. PDV-SAL-014 o Sesión #8"
+															value={pdvReferencia}
+															onChange={(e) => setPdvReferencia(e.target.value)}
+															className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+													/>
+											</div>
+											<div>
+													<label className="text-xs font-semibold text-slate-600">
+															Motivo / Observación
+													</label>
+													<input
+															type="text"
+															placeholder="Ej. Efectivo retirado del PDV para compra de aguacate"
+															value={pdvMotivo}
+															onChange={(e) => setPdvMotivo(e.target.value)}
+															className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+													/>
+											</div>
+											<button
+													type="submit"
+													className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-sm shadow"
+											>
+													+ Ingresar Efectivo desde PDV
+											</button>
+									</form>
+
+									{usuarioActual?.rol === "admin" && (
+											<form
+													onSubmit={handleRegistrarRecepcionCajaGeneral}
+													className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-2.5"
+											>
+													<h2 className="text-xs font-bold text-slate-600 uppercase">
+															Recibir de Caja General del Negocio (Admin)
+													</h2>
+													<div className="grid grid-cols-2 gap-2">
+															<div>
+																	<label className="text-xs font-semibold text-slate-600">
+																			Monto ($)
+																	</label>
+																	<input
+																			type="number"
+																			step="0.5"
+																			placeholder="0.00"
+																			value={cajaGenMonto}
+																			onChange={(e) => setCajaGenMonto(e.target.value)}
+																			className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg font-bold"
+																	/>
+															</div>
+															<div>
+																	<label className="text-xs font-semibold text-slate-600">
+																			Fecha
+																	</label>
+																	<input
+																			type="date"
+																			max={hoyISO}
+																			value={cajaGenFecha}
+																			onChange={(e) => setCajaGenFecha(e.target.value)}
+																			className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+																	/>
+															</div>
+													</div>
+													<div>
+															<label className="text-xs font-semibold text-slate-600">
+																	Referencia / Recibo Caja General
+															</label>
+															<input
+																	type="text"
+																	placeholder="Ej. CG-2026-102"
+																	value={cajaGenReferencia}
+																	onChange={(e) => setCajaGenReferencia(e.target.value)}
+																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+															/>
+													</div>
+													<div>
+															<label className="text-xs font-semibold text-slate-600">
+																	Motivo / Destino de reparto
+															</label>
+															<input
+																	type="text"
+																	placeholder="Ej. Fondeo para reparto a compradores por QR"
+																	value={cajaGenMotivo}
+																	onChange={(e) => setCajaGenMotivo(e.target.value)}
+																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+															/>
+													</div>
+													<button
+															type="submit"
+															className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-2.5 rounded-xl text-sm shadow"
+													>
+															+ Recibir de Caja General
+													</button>
+										</form>
+								)}
 
           <form
             onSubmit={handleGenerarTraspasoQR}
@@ -2316,10 +2522,13 @@ export default function App() {
             </h3>
             {movimientosCaja.map((m) => {
               const esSuma =
-                m.tipo === "TRASPASO_RECIBIDO" ||
-                m.tipo === "FONDO_INICIAL" ||
-                m.tipo === "VENTA_EFECTIVO" ||
-                m.tipo === "DEVOLUCION_EXCEDENTE_EFECTIVO";
+															m.tipo === "TRASPASO_RECIBIDO" ||
+															m.tipo === "FONDO_INICIAL" ||
+															m.tipo === "VENTA_EFECTIVO" ||
+															m.tipo === "DEVOLUCION_EXCEDENTE_EFECTIVO" ||
+															m.tipo === "ABONO_EFECTIVO" ||
+															m.tipo === "RETIRO_PDV" ||
+															m.tipo === "RECEPCION_CAJA_GENERAL";
               return (
                 <div
                   key={m.id}
@@ -2328,9 +2537,13 @@ export default function App() {
                   <div>
                     <div className="font-bold text-slate-800">{m.concepto}</div>
                     <div className="text-[11px] text-slate-500">
-                      {m.fecha} • {m.tipo}
-                      {m.traspaso_id ? ` • ${m.traspaso_id}` : ""}
-                    </div>
+																						{m.fecha} • {m.tipo}
+																						{m.referencia_externa ? ` • Ref: ${m.referencia_externa}` : ""}
+																						{m.traspaso_id ? ` • ${m.traspaso_id}` : ""}
+																				</div>
+																				{m.motivo && m.motivo !== m.concepto && (
+																						<div className="text-[11px] text-slate-600">{m.motivo}</div>
+																				)}
                   </div>
                   <div
                     className={`font-extrabold ${
@@ -3441,6 +3654,144 @@ export default function App() {
           </div>
         </div>
       )}
+
+						{tab === "reportes" && (() => {
+								const comprasActivas = historialCompras.filter(
+										(c) => !c.cancelado && c.estado_pago !== "CANCELADA"
+								);
+								const gastosActivos = historialGastos.filter(
+										(g) => !g.cancelado && g.estado_pago !== "CANCELADA"
+								);
+
+								const totalCompras = comprasActivas.reduce(
+										(acc, c) => acc + Math.abs(Number(c.total) || 0),
+										0
+								);
+								const totalGastos = gastosActivos.reduce(
+										(acc, g) => acc + Math.abs(Number(g.monto) || 0),
+										0
+								);
+
+								const totalPdv = movimientosCaja
+										.filter((m) => m.tipo === "RETIRO_PDV")
+										.reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+
+								const totalCajaGeneral = movimientosCaja
+										.filter((m) => m.tipo === "RECEPCION_CAJA_GENERAL")
+										.reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+
+								const totalTraspasosEnviados = movimientosCaja
+										.filter((m) => m.tipo === "TRASPASO_ENVIADO")
+										.reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+
+								const movimientosReferenciados = movimientosCaja.filter(
+										(m) =>
+												m.tipo === "RETIRO_PDV" ||
+												m.tipo === "RECEPCION_CAJA_GENERAL" ||
+												m.referencia_externa ||
+												m.traspaso_id
+								);
+
+								return (
+										<div className="p-4 space-y-4">
+												<div className="grid grid-cols-2 gap-2.5 text-xs">
+														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+																<div className="text-[10px] font-bold text-slate-500 uppercase">
+																		Ingresos desde PDV
+																</div>
+																<div className="text-base font-extrabold text-emerald-700 mt-0.5">
+																		${totalPdv.toFixed(2)}
+																</div>
+														</div>
+
+														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+																<div className="text-[10px] font-bold text-slate-500 uppercase">
+																		Caja General recibida
+																</div>
+																<div className="text-base font-extrabold text-slate-900 mt-0.5">
+																		${totalCajaGeneral.toFixed(2)}
+																</div>
+														</div>
+
+														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+																<div className="text-[10px] font-bold text-slate-500 uppercase">
+																		Compras activas
+																</div>
+																<div className="text-base font-extrabold text-blue-700 mt-0.5">
+																		${totalCompras.toFixed(2)}
+																</div>
+														</div>
+
+														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+																<div className="text-[10px] font-bold text-slate-500 uppercase">
+																		Gastos caja chica
+																</div>
+																<div className="text-base font-extrabold text-rose-700 mt-0.5">
+																		${totalGastos.toFixed(2)}
+																</div>
+														</div>
+												</div>
+
+												<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-1.5 text-xs">
+														<h2 className="text-xs font-bold text-slate-600 uppercase">
+																Amarres de Efectivo y Traspasos QR
+														</h2>
+														<div className="flex justify-between">
+																<span className="text-slate-600">Efectivo disponible actual:</span>
+																<span className="font-extrabold text-emerald-800">
+																		${Number(resumenEfectivo.disponible || 0).toFixed(2)}
+																</span>
+														</div>
+														<div className="flex justify-between">
+																<span className="text-slate-600">Traspasos enviados (QR):</span>
+																<span className="font-bold text-amber-700">
+																		${totalTraspasosEnviados.toFixed(2)}
+																</span>
+														</div>
+														<div className="flex justify-between">
+																<span className="text-slate-600">Traspasos recibidos (QR):</span>
+																<span className="font-bold text-emerald-700">
+																		${Number(resumenEfectivo.traspasosRecibidos || 0).toFixed(2)}
+																</span>
+														</div>
+												</div>
+
+												<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-2">
+														<h2 className="text-xs font-bold text-slate-600 uppercase">
+																Bitácora de Referencias (PDV / Caja General / QR)
+														</h2>
+														{movimientosReferenciados.length === 0 ? (
+																<p className="text-xs text-slate-400">
+																		Sin movimientos con referencia o traspaso en el alcance actual.
+																</p>
+														) : (
+																<div className="divide-y divide-slate-100 text-xs">
+																		{movimientosReferenciados.map((m) => (
+																				<div key={m.id} className="py-2 flex justify-between items-start gap-2">
+																						<div>
+																								<div className="font-bold text-slate-800">
+																										{m.tipo} {m.origen_tipo ? `(${m.origen_tipo})` : ""}
+																								</div>
+																								<div className="text-[11px] text-slate-500">
+																										{m.fecha} • {m.usuario_nombre || m.usuario_id}
+																										{m.referencia_externa ? ` • Ref: ${m.referencia_externa}` : ""}
+																										{m.traspaso_id ? ` • ${m.traspaso_id}` : ""}
+																								</div>
+																								{m.motivo && (
+																										<div className="text-[11px] text-slate-600">{m.motivo}</div>
+																								)}
+																						</div>
+																						<div className="font-extrabold text-slate-900 whitespace-nowrap">
+																								${Number(m.monto || 0).toFixed(2)}
+																						</div>
+																				</div>
+																		))}
+																</div>
+														)}
+												</div>
+										</div>
+								);
+						})()}
 
       {ultimaCompra && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">

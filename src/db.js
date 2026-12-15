@@ -94,7 +94,7 @@ db.version(10).stores({
   detalle_compras: "id, compra_id, producto_id, subtotal",
   gastos_caja_chica: "id, folio, fecha, categoria, concepto_id, cuenta_contable, usuario_id, estado_factura, synced, updated_at",
   detalle_gastos_caja_chica: "id, gasto_id, concepto_id, cuenta_contable, subtotal",
-  flujo_efectivo: "id, traspaso_id, fecha, usuario_id, tipo, estado_traspaso, synced, updated_at",
+  flujo_efectivo: "id, fecha, usuario_id, tipo, traspaso_id, origen_tipo, synced, updated_at",
   fotos_adjuntas: "id, referencia_id, tipo_referencia, fecha, synced, created_at",
   usuarios: "id, nombre, rol, supervisor_id, activo",
   pagos_abonos: "id, referencia_id, tipo_referencia, proveedor_id, fecha_pago, metodo_pago, synced, updated_at",

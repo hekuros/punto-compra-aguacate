@@ -193,6 +193,7 @@ async function registrarDispositivoYSesion(dispositivoId = obtenerIdDispositivo(
     info_dispositivo: resumen,
     datos_telefono: detalle,
     updated_at: new Date().toISOString()
+    // NO incluir "autorizado" aquí
   };
 
   const { error } = await supabase
@@ -883,6 +884,7 @@ export async function sincronizarConSupabase() {
         id: f.id,
         traspaso_id: f.traspaso_id || null,
         fecha: fechaONull(f.fecha),
+        created_at: f.created_at || f.updated_at || new Date().toISOString(),
         usuario_id: f.usuario_id || null,
         usuario_nombre: f.usuario_nombre || "",
         usuario_destino_id: f.usuario_destino_id || null,
@@ -891,6 +893,9 @@ export async function sincronizarConSupabase() {
         usuario_origen_nombre: f.usuario_origen_nombre || "",
         tipo: f.tipo,
         estado_traspaso: f.estado_traspaso || null,
+        origen_tipo: f.origen_tipo || "",
+        referencia_externa: f.referencia_externa || "",
+        motivo: f.motivo || "",
         referencia_id: f.referencia_id || null,
         tipo_referencia: f.tipo_referencia || null,
         concepto: f.concepto || "",
