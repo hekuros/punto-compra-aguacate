@@ -1200,8 +1200,14 @@ export default function App() {
       });
       await cargarDatos(usuarioRefrescado);
     } catch (err) {
-      setSyncStatus({ syncing: false, msg: `Error: ${err.message}` });
-    }
+						if (String(err.message || "").toLowerCase().includes("bloqueado")) {
+								localStorage.setItem("acopio_dispositivo_bloqueado", "1");
+								handleCerrarSesion();
+								setLoginError(err.message);
+								return;
+						}
+						setSyncStatus({ syncing: false, msg: `Error: ${err.message}` });
+				}
   }
 
   async function handleFusionarProveedores(e) {
@@ -1327,6 +1333,9 @@ export default function App() {
             className="w-full text-xs text-slate-500 hover:text-slate-800 font-semibold pt-1"
           >
             Abrir Consola Web de Administración (D0)
+												<div className="text-[11px] text-center text-slate-400">
+														ID de este equipo: <span className="font-mono font-bold text-slate-600">{obtenerIdDispositivo()}</span>
+												</div>
           </button>
         </form>
       </div>
@@ -3103,24 +3112,35 @@ export default function App() {
                           </div>
                         )}
                       </div>
-                      <div className="text-right">
-                        <div className="font-bold text-slate-900">
-                          ${Number(c.total || 0).toFixed(2)}
-                        </div>
-                        <span
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                            c.cancelado
-                              ? "bg-red-100 text-red-700"
-                              : c.estado_pago === "PAGADA"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : c.estado_pago === "PARCIAL"
-                              ? "bg-blue-100 text-blue-800"
-                              : "bg-amber-100 text-amber-800"
-                          }`}
-                        >
-                          {c.cancelado ? "CANCELADA" : c.estado_pago}
-                        </span>
-                      </div>
+                      <div className="text-right space-y-1">
+																							<div className="font-bold text-slate-900">
+																									${Number(c.total || 0).toFixed(2)}
+																							</div>
+																							<div className="flex flex-col items-end gap-1">
+																									<span
+																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+																													c.cancelado
+																															? "bg-red-100 text-red-700"
+																															: c.estado_pago === "PAGADA"
+																															? "bg-emerald-100 text-emerald-800"
+																															: c.estado_pago === "PARCIAL"
+																															? "bg-blue-100 text-blue-800"
+																															: "bg-amber-100 text-amber-800"
+																											}`}
+																									>
+																											{c.cancelado ? "CANCELADA" : c.estado_pago}
+																									</span>
+																									<span
+																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+																													c.synced
+																															? "bg-emerald-50 text-emerald-700 border-emerald-200"
+																															: "bg-slate-100 text-amber-800 border-amber-300"
+																											}`}
+																									>
+																											{c.synced ? "Sync OK" : "Pendiente sync"}
+																									</span>
+																							</div>
+																					</div>
                     </div>
 
                     {abonosDoc.length > 0 && (
@@ -3284,24 +3304,35 @@ export default function App() {
                           </div>
                         )}
                       </div>
-                      <div className="text-right">
-                        <div className="font-bold text-slate-900">
-                          ${Number(g.monto || 0).toFixed(2)}
-                        </div>
-                        <span
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                            g.cancelado
-                              ? "bg-red-100 text-red-700"
-                              : g.estado_pago === "PAGADA"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : g.estado_pago === "PARCIAL"
-                              ? "bg-blue-100 text-blue-800"
-                              : "bg-amber-100 text-amber-800"
-                          }`}
-                        >
-                          {g.cancelado ? "CANCELADA" : g.estado_pago || "PAGADA"}
-                        </span>
-                      </div>
+                      <div className="text-right space-y-1">
+																							<div className="font-bold text-slate-900">
+																									${Number(g.monto || 0).toFixed(2)}
+																							</div>
+																							<div className="flex flex-col items-end gap-1">
+																									<span
+																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+																													g.cancelado
+																															? "bg-red-100 text-red-700"
+																															: g.estado_pago === "PAGADA"
+																															? "bg-emerald-100 text-emerald-800"
+																															: g.estado_pago === "PARCIAL"
+																															? "bg-blue-100 text-blue-800"
+																															: "bg-amber-100 text-amber-800"
+																											}`}
+																									>
+																											{g.cancelado ? "CANCELADA" : g.estado_pago || "PAGADA"}
+																									</span>
+																									<span
+																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+																													g.synced
+																															? "bg-emerald-50 text-emerald-700 border-emerald-200"
+																															: "bg-slate-100 text-amber-800 border-amber-300"
+																											}`}
+																									>
+																											{g.synced ? "Sync OK" : "Pendiente sync"}
+																									</span>
+																							</div>
+																					</div>
                     </div>
 
                     {renglones.length > 0 && (
