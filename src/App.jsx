@@ -26,7 +26,8 @@ import {
   obtenerIdsUsuariosVisibles
 } from "./operaciones";
 
-import { sincronizarConSupabase } from "./sync";
+import { sincronizarConSupabase, registrarDispositivoAlLogin } from "./sync";
+import { obtenerIdDispositivo } from "./sync";
 
 const STORAGE_USER_KEY = "acopio_usuario_activo_id";
 
@@ -265,14 +266,29 @@ export default function App() {
     const activos = listaUsuarios.filter((u) => u.activo !== false);
     setUsuarios(activos);
 
-    const guardadoId = localStorage.getItem(STORAGE_USER_KEY);
-    if (guardadoId) {
-      const encontrado = activos.find((u) => u.id === guardadoId);
-      if (encontrado) {
-        setUsuarioActual(encontrado);
-        return;
-      }
-    }
+    // En inicializarSesion() dentro de src/App.jsx:
+				const guardadoId = localStorage.getItem(STORAGE_USER_KEY);
+				if (guardadoId) {
+						const encontrado = activos.find((u) => u.id === guardadoId);
+						if (encontrado) {
+								if (navigator.onLine) {
+										try {
+												const resDisp = await registrarDispositivoAlLogin(encontrado);
+												if (!resDisp.ok && resDisp.bloqueado) {
+														localStorage.removeItem(STORAGE_USER_KEY);
+														setUsuarioActual(null);
+														setLoginError(resDisp.motivo);
+														if (activos.length > 0) setLoginUsuarioId(activos[0].id);
+														return;
+												}
+										} catch (err) {
+												console.warn("No se pudo verificar dispositivo al arrancar:", err.message);
+										}
+								}
+								setUsuarioActual(encontrado);
+								return;
+						}
+				}
 
     if (activos.length > 0) {
       setLoginUsuarioId(activos[0].id);
@@ -280,17 +296,28 @@ export default function App() {
   }
 
   async function handleIniciarSesion(e) {
-    e.preventDefault();
-    setLoginError("");
-    try {
-      const user = await autenticarUsuarioPorPin(loginUsuarioId, loginPin);
-      localStorage.setItem(STORAGE_USER_KEY, user.id);
-      setUsuarioActual(user);
-      setLoginPin("");
-    } catch (err) {
-      setLoginError(err.message);
-    }
-  }
+			e.preventDefault();
+			setLoginError("");
+			try {
+					const user = await autenticarUsuarioPorPin(loginUsuarioId, loginPin);
+
+					if (navigator.onLine) {
+							const resDisp = await registrarDispositivoAlLogin(user);
+							if (!resDisp.ok && resDisp.bloqueado) {
+									localStorage.removeItem(STORAGE_USER_KEY);
+									setUsuarioActual(null);
+									setLoginError(resDisp.motivo);
+									return; // <-- Detiene el login aquí
+							}
+					}
+
+					localStorage.setItem(STORAGE_USER_KEY, user.id);
+					setUsuarioActual(user);
+					setLoginPin("");
+			} catch (err) {
+					setLoginError(err.message);
+			}
+		}
 
   function handleCerrarSesion() {
     detenerCamaraQR();
