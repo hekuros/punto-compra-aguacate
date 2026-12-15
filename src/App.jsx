@@ -3137,7 +3137,7 @@ export default function App() {
 																															: "bg-slate-100 text-amber-800 border-amber-300"
 																											}`}
 																									>
-																											{c.synced ? "Sync OK" : "Pendiente sync"}
+																											{c.synced ? "-Sync OK" : "-Pendiente sync"}
 																									</span>
 																							</div>
 																					</div>
@@ -3329,7 +3329,7 @@ export default function App() {
 																															: "bg-slate-100 text-amber-800 border-amber-300"
 																											}`}
 																									>
-																											{g.synced ? "Sync OK" : "Pendiente sync"}
+																											{g.synced ? "-Sync OK" : "-Pendiente sync"}
 																									</span>
 																							</div>
 																					</div>
