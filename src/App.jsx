@@ -4,6 +4,10 @@ import React, { useState, useEffect, useRef } from "react";
 import QRCode from "qrcode";
 import { db, inicializarDatosLocales, actualizarPrecioProducto } from "./db";
 import {
+		cancelarCompraConRazon,	
+  cancelarGastoConRazon,
+		registrarRetiroDesdePDV,
+  registrarRecepcionCajaGeneral,
   autenticarUsuarioPorPin,
   obtenerOCrearProveedor,
   registrarOperacionAguacate,
@@ -26,7 +30,8 @@ import {
   obtenerIdsUsuariosVisibles
 } from "./operaciones";
 
-import { sincronizarConSupabase } from "./sync";
+import { sincronizarConSupabase, registrarDispositivoAlLogin } from "./sync";
+import { obtenerIdDispositivo } from "./sync";
 
 const STORAGE_USER_KEY = "acopio_usuario_activo_id";
 
@@ -86,7 +91,19 @@ export default function App() {
   );
   const hoyISO = new Date().toISOString().slice(0, 10);
 
-  const [tab, setTab] = useState("nueva");
+  // Salida de efectivo desde PDV hacia este sistema
+		const [pdvMonto, setPdvMonto] = useState("");
+		const [pdvReferencia, setPdvReferencia] = useState("");
+		const [pdvMotivo, setPdvMotivo] = useState("");
+		const [pdvFecha, setPdvFecha] = useState(hoyISO);
+
+		// Recepción de efectivo desde caja general del negocio (Admin)
+		const [cajaGenMonto, setCajaGenMonto] = useState("");
+		const [cajaGenReferencia, setCajaGenReferencia] = useState("");
+		const [cajaGenMotivo, setCajaGenMotivo] = useState("");
+		const [cajaGenFecha, setCajaGenFecha] = useState(hoyISO);
+		
+		const [tab, setTab] = useState("nueva");
   const [usuarios, setUsuarios] = useState([]);
   const [usuarioActual, setUsuarioActual] = useState(null);
 
@@ -125,7 +142,10 @@ export default function App() {
   const [conceptoGastoSeleccionadoId, setConceptoGastoSeleccionadoId] = useState("");
   const [gastoCuentaContable, setGastoCuentaContable] = useState("");
 
-  const [abonoTarget, setAbonoTarget] = useState(null);
+  const [itemParaCancelar, setItemParaCancelar] = useState(null); // { tipo: "compra" | "gasto", item }
+  const [razonCancelacion, setRazonCancelacion] = useState("");
+		
+		const [abonoTarget, setAbonoTarget] = useState(null);
   const [abonoMonto, setAbonoMonto] = useState("");
   const [abonoFecha, setAbonoFecha] = useState(hoyISO);
   const [abonoMetodo, setAbonoMetodo] = useState("EFECTIVO");
@@ -198,7 +218,8 @@ export default function App() {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
 
-  const [syncStatus, setSyncStatus] = useState({ syncing: false, msg: "" });
+  const [mensajeAviso, setMensajeAviso] = useState("");
+		const [syncStatus, setSyncStatus] = useState({ syncing: false, msg: "" });
   const [ultimaCompra, setUltimaCompra] = useState(null);
 
   const [provOrigenId, setProvOrigenId] = useState("");
@@ -265,14 +286,29 @@ export default function App() {
     const activos = listaUsuarios.filter((u) => u.activo !== false);
     setUsuarios(activos);
 
-    const guardadoId = localStorage.getItem(STORAGE_USER_KEY);
-    if (guardadoId) {
-      const encontrado = activos.find((u) => u.id === guardadoId);
-      if (encontrado) {
-        setUsuarioActual(encontrado);
-        return;
-      }
-    }
+    // En inicializarSesion() dentro de src/App.jsx:
+				const guardadoId = localStorage.getItem(STORAGE_USER_KEY);
+				if (guardadoId) {
+						const encontrado = activos.find((u) => u.id === guardadoId);
+						if (encontrado) {
+								if (navigator.onLine) {
+										try {
+												const resDisp = await registrarDispositivoAlLogin(encontrado);
+												if (!resDisp.ok && resDisp.bloqueado) {
+														localStorage.removeItem(STORAGE_USER_KEY);
+														setUsuarioActual(null);
+														setLoginError(resDisp.motivo);
+														if (activos.length > 0) setLoginUsuarioId(activos[0].id);
+														return;
+												}
+										} catch (err) {
+												console.warn("No se pudo verificar dispositivo al arrancar:", err.message);
+										}
+								}
+								setUsuarioActual(encontrado);
+								return;
+						}
+				}
 
     if (activos.length > 0) {
       setLoginUsuarioId(activos[0].id);
@@ -280,17 +316,28 @@ export default function App() {
   }
 
   async function handleIniciarSesion(e) {
-    e.preventDefault();
-    setLoginError("");
-    try {
-      const user = await autenticarUsuarioPorPin(loginUsuarioId, loginPin);
-      localStorage.setItem(STORAGE_USER_KEY, user.id);
-      setUsuarioActual(user);
-      setLoginPin("");
-    } catch (err) {
-      setLoginError(err.message);
-    }
-  }
+			e.preventDefault();
+			setLoginError("");
+			try {
+					const user = await autenticarUsuarioPorPin(loginUsuarioId, loginPin);
+
+					if (navigator.onLine) {
+							const resDisp = await registrarDispositivoAlLogin(user);
+							if (!resDisp.ok && resDisp.bloqueado) {
+									localStorage.removeItem(STORAGE_USER_KEY);
+									setUsuarioActual(null);
+									setLoginError(resDisp.motivo);
+									return; // <-- Detiene el login aquí
+							}
+					}
+
+					localStorage.setItem(STORAGE_USER_KEY, user.id);
+					setUsuarioActual(user);
+					setLoginPin("");
+			} catch (err) {
+					setLoginError(err.message);
+			}
+		}
 
   function handleCerrarSesion() {
     detenerCamaraQR();
@@ -446,7 +493,53 @@ export default function App() {
     }
   }
 
-  async function handleAltaProveedorTab(e) {
+  async function handleRegistrarRetiroPDV(e) {
+			e.preventDefault();
+			try {
+					const mov = await registrarRetiroDesdePDV({
+							usuario: usuarioActual,
+							monto: Number(pdvMonto) || 0,
+							referenciaExterna: pdvReferencia,
+							motivo: pdvMotivo,
+							fechaOperacion: pdvFecha
+					});
+					setPdvMonto("");
+					setPdvReferencia("");
+					setPdvMotivo("");
+					setPdvFecha(hoyISO);
+					alert(
+							`Salida desde PDV registrada (+$${Number(mov.monto).toFixed(2)}) en tu caja.`
+					);
+					await cargarDatos();
+			} catch (err) {
+					alert(err.message);
+			}
+		}
+
+		async function handleRegistrarRecepcionCajaGeneral(e) {
+				e.preventDefault();
+				try {
+						const mov = await registrarRecepcionCajaGeneral({
+								usuario: usuarioActual,
+								monto: Number(cajaGenMonto) || 0,
+								referenciaExterna: cajaGenReferencia,
+								motivo: cajaGenMotivo,
+								fechaOperacion: cajaGenFecha
+						});
+						setCajaGenMonto("");
+						setCajaGenReferencia("");
+						setCajaGenMotivo("");
+						setCajaGenFecha(hoyISO);
+						alert(
+								`Recepción desde Caja General registrada (+$${Number(mov.monto).toFixed(2)}).`
+						);
+						await cargarDatos();
+				} catch (err) {
+						alert(err.message);
+				}
+		}
+		
+		async function handleAltaProveedorTab(e) {
     e.preventDefault();
     const prov = await handleCrearProveedorRapido(nuevoProvNombre, nuevoProvTel);
     if (prov) {
@@ -505,6 +598,40 @@ export default function App() {
       setGastoCategoria(guardado.categoria);
       setGastoCuentaContable(guardado.cuenta_contable || "");
       alert(`Concepto "${guardado.nombre}" guardado en el catálogo.`);
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+		async function handleConfirmarCancelacion(e) {
+    e.preventDefault();
+    if (!itemParaCancelar) return;
+
+    try {
+      if (!razonCancelacion.trim()) {
+        alert("La razón de cancelación es obligatoria.");
+        return;
+      }
+
+      if (itemParaCancelar.tipo === "compra") {
+        await cancelarCompraConRazon(
+          itemParaCancelar.item.id,
+          razonCancelacion,
+          usuarioActual
+        );
+        setMensajeAviso(`Compra ${itemParaCancelar.item.folio} cancelada.`);
+      } else {
+        await cancelarGastoConRazon(
+          itemParaCancelar.item.id,
+          razonCancelacion,
+          usuarioActual
+        );
+        setMensajeAviso(`Gasto ${itemParaCancelar.item.folio} cancelado.`);
+      }
+
+      setItemParaCancelar(null);
+      setRazonCancelacion("");
+      await cargarDatos(usuarioActual);
     } catch (err) {
       alert(err.message);
     }
@@ -1173,8 +1300,14 @@ export default function App() {
       });
       await cargarDatos(usuarioRefrescado);
     } catch (err) {
-      setSyncStatus({ syncing: false, msg: `Error: ${err.message}` });
-    }
+						if (String(err.message || "").toLowerCase().includes("bloqueado")) {
+								localStorage.setItem("acopio_dispositivo_bloqueado", "1");
+								handleCerrarSesion();
+								setLoginError(err.message);
+								return;
+						}
+						setSyncStatus({ syncing: false, msg: `Error: ${err.message}` });
+				}
   }
 
   async function handleFusionarProveedores(e) {
@@ -1300,6 +1433,9 @@ export default function App() {
             className="w-full text-xs text-slate-500 hover:text-slate-800 font-semibold pt-1"
           >
             Abrir Consola Web de Administración (D0)
+												<div className="text-[11px] text-center text-slate-400">
+														ID de este equipo: <span className="font-mono font-bold text-slate-600">{obtenerIdDispositivo()}</span>
+												</div>
           </button>
         </form>
       </div>
@@ -1412,6 +1548,14 @@ export default function App() {
         {syncStatus.msg && (
           <p className="text-xs text-emerald-100 mt-1">{syncStatus.msg}</p>
         )}
+								{syncStatus.msg && (
+          <p className="text-xs text-emerald-100 mt-1">{syncStatus.msg}</p>
+        )}
+        {mensajeAviso && (
+          <p className="text-xs bg-emerald-950/60 text-emerald-100 px-2.5 py-1 rounded-lg mt-1.5 font-semibold">
+            {mensajeAviso}
+          </p>
+        )}
       </header>
 
       <div className="flex bg-white border-b border-slate-200 text-[11px] sm:text-xs overflow-x-auto">
@@ -1469,6 +1613,17 @@ export default function App() {
           }`}
         >
           Historial
+        </button>
+								<button
+          type="button"
+          onClick={() => setTab("reportes")}
+          className={`flex-1 py-3 px-2 font-semibold border-b-2 whitespace-nowrap ${
+            tab === "reportes"
+              ? "border-emerald-600 text-emerald-700"
+              : "border-transparent text-slate-500"
+          }`}
+        >
+          Reportes
         </button>
       </div>
 
@@ -2093,6 +2248,7 @@ export default function App() {
             <h2 className="font-bold text-slate-600 uppercase">
               Corte de Caja — {usuarioActual.nombre}
             </h2>
+												
             <div className="flex justify-between">
               <span className="text-slate-600">Entradas / Fondos:</span>
               <span className="font-bold">
@@ -2144,6 +2300,140 @@ export default function App() {
               </span>
             </div>
           </div>
+
+										<form
+											onSubmit={handleRegistrarRetiroPDV}
+											className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-2.5"
+										>
+											<h2 className="text-xs font-bold text-slate-600 uppercase">
+													Registrar Salida de Efectivo desde PDV
+											</h2>
+											<div className="grid grid-cols-2 gap-2">
+													<div>
+															<label className="text-xs font-semibold text-slate-600">
+																	Monto ($)
+															</label>
+															<input
+																	type="number"
+																	step="0.5"
+																	placeholder="0.00"
+																	value={pdvMonto}
+																	onChange={(e) => setPdvMonto(e.target.value)}
+																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg font-bold"
+															/>
+													</div>
+													<div>
+															<label className="text-xs font-semibold text-slate-600">
+																	Fecha
+															</label>
+															<input
+																	type="date"
+																	max={hoyISO}
+																	value={pdvFecha}
+																	onChange={(e) => setPdvFecha(e.target.value)}
+																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+															/>
+													</div>
+											</div>
+											<div>
+													<label className="text-xs font-semibold text-slate-600">
+															Referencia / Folio / Sesión PDV
+													</label>
+													<input
+															type="text"
+															placeholder="Ej. PDV-SAL-014 o Sesión #8"
+															value={pdvReferencia}
+															onChange={(e) => setPdvReferencia(e.target.value)}
+															className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+													/>
+											</div>
+											<div>
+													<label className="text-xs font-semibold text-slate-600">
+															Motivo / Observación
+													</label>
+													<input
+															type="text"
+															placeholder="Ej. Efectivo retirado del PDV para compra de aguacate"
+															value={pdvMotivo}
+															onChange={(e) => setPdvMotivo(e.target.value)}
+															className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+													/>
+											</div>
+											<button
+													type="submit"
+													className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-sm shadow"
+											>
+													+ Ingresar Efectivo desde PDV
+											</button>
+									</form>
+
+									{usuarioActual?.rol === "admin" && (
+											<form
+													onSubmit={handleRegistrarRecepcionCajaGeneral}
+													className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-2.5"
+											>
+													<h2 className="text-xs font-bold text-slate-600 uppercase">
+															Recibir de Caja General del Negocio (Admin)
+													</h2>
+													<div className="grid grid-cols-2 gap-2">
+															<div>
+																	<label className="text-xs font-semibold text-slate-600">
+																			Monto ($)
+																	</label>
+																	<input
+																			type="number"
+																			step="0.5"
+																			placeholder="0.00"
+																			value={cajaGenMonto}
+																			onChange={(e) => setCajaGenMonto(e.target.value)}
+																			className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg font-bold"
+																	/>
+															</div>
+															<div>
+																	<label className="text-xs font-semibold text-slate-600">
+																			Fecha
+																	</label>
+																	<input
+																			type="date"
+																			max={hoyISO}
+																			value={cajaGenFecha}
+																			onChange={(e) => setCajaGenFecha(e.target.value)}
+																			className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+																	/>
+															</div>
+													</div>
+													<div>
+															<label className="text-xs font-semibold text-slate-600">
+																	Referencia / Recibo Caja General
+															</label>
+															<input
+																	type="text"
+																	placeholder="Ej. CG-2026-102"
+																	value={cajaGenReferencia}
+																	onChange={(e) => setCajaGenReferencia(e.target.value)}
+																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+															/>
+													</div>
+													<div>
+															<label className="text-xs font-semibold text-slate-600">
+																	Motivo / Destino de reparto
+															</label>
+															<input
+																	type="text"
+																	placeholder="Ej. Fondeo para reparto a compradores por QR"
+																	value={cajaGenMotivo}
+																	onChange={(e) => setCajaGenMotivo(e.target.value)}
+																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+															/>
+													</div>
+													<button
+															type="submit"
+															className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-2.5 rounded-xl text-sm shadow"
+													>
+															+ Recibir de Caja General
+													</button>
+										</form>
+								)}
 
           <form
             onSubmit={handleGenerarTraspasoQR}
@@ -2280,10 +2570,13 @@ export default function App() {
             </h3>
             {movimientosCaja.map((m) => {
               const esSuma =
-                m.tipo === "TRASPASO_RECIBIDO" ||
-                m.tipo === "FONDO_INICIAL" ||
-                m.tipo === "VENTA_EFECTIVO" ||
-                m.tipo === "DEVOLUCION_EXCEDENTE_EFECTIVO";
+															m.tipo === "TRASPASO_RECIBIDO" ||
+															m.tipo === "FONDO_INICIAL" ||
+															m.tipo === "VENTA_EFECTIVO" ||
+															m.tipo === "DEVOLUCION_EXCEDENTE_EFECTIVO" ||
+															m.tipo === "ABONO_EFECTIVO" ||
+															m.tipo === "RETIRO_PDV" ||
+															m.tipo === "RECEPCION_CAJA_GENERAL";
               return (
                 <div
                   key={m.id}
@@ -2292,9 +2585,13 @@ export default function App() {
                   <div>
                     <div className="font-bold text-slate-800">{m.concepto}</div>
                     <div className="text-[11px] text-slate-500">
-                      {m.fecha} • {m.tipo}
-                      {m.traspaso_id ? ` • ${m.traspaso_id}` : ""}
-                    </div>
+																						{m.fecha} • {m.tipo}
+																						{m.referencia_externa ? ` • Ref: ${m.referencia_externa}` : ""}
+																						{m.traspaso_id ? ` • ${m.traspaso_id}` : ""}
+																				</div>
+																				{m.motivo && m.motivo !== m.concepto && (
+																						<div className="text-[11px] text-slate-600">{m.motivo}</div>
+																				)}
                   </div>
                   <div
                     className={`font-extrabold ${
@@ -3076,24 +3373,35 @@ export default function App() {
                           </div>
                         )}
                       </div>
-                      <div className="text-right">
-                        <div className="font-bold text-slate-900">
-                          ${Number(c.total || 0).toFixed(2)}
-                        </div>
-                        <span
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                            c.cancelado
-                              ? "bg-red-100 text-red-700"
-                              : c.estado_pago === "PAGADA"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : c.estado_pago === "PARCIAL"
-                              ? "bg-blue-100 text-blue-800"
-                              : "bg-amber-100 text-amber-800"
-                          }`}
-                        >
-                          {c.cancelado ? "CANCELADA" : c.estado_pago}
-                        </span>
-                      </div>
+                      <div className="text-right space-y-1">
+																							<div className="font-bold text-slate-900">
+																									${Number(c.total || 0).toFixed(2)}
+																							</div>
+																							<div className="flex flex-col items-end gap-1">
+																									<span
+																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+																													c.cancelado
+																															? "bg-red-100 text-red-700"
+																															: c.estado_pago === "PAGADA"
+																															? "bg-emerald-100 text-emerald-800"
+																															: c.estado_pago === "PARCIAL"
+																															? "bg-blue-100 text-blue-800"
+																															: "bg-amber-100 text-amber-800"
+																											}`}
+																									>
+																											{c.cancelado ? "CANCELADA" : c.estado_pago}
+																									</span>
+																									<span
+																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+																													c.synced
+																															? "bg-emerald-50 text-emerald-700 border-emerald-200"
+																															: "bg-slate-100 text-amber-800 border-amber-300"
+																											}`}
+																									>
+																											{c.synced ? "-Sync OK" : "-Pendiente sync"}
+																									</span>
+																							</div>
+																					</div>
                     </div>
 
                     {abonosDoc.length > 0 && (
@@ -3144,6 +3452,25 @@ export default function App() {
                             </button>
                           )}
                         </>
+                      )}
+
+																						{g.cancelado || g.estado_pago === "CANCELADA" ? (
+                        <div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
+                          <b>Cancelada:</b>{" "}
+                          {g.razon_cancelacion || "Sin razón especificada"}
+                          {g.fecha_cancelacion ? ` (${g.fecha_cancelacion})` : ""}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setItemParaCancelar({ tipo: "gasto", item: g });
+                            setRazonCancelacion("");
+                          }}
+                          className="text-[11px] text-rose-600 hover:underline font-semibold"
+                        >
+                          Cancelar
+                        </button>
                       )}
 
                       {c.es_retroactivo && (
@@ -3257,24 +3584,35 @@ export default function App() {
                           </div>
                         )}
                       </div>
-                      <div className="text-right">
-                        <div className="font-bold text-slate-900">
-                          ${Number(g.monto || 0).toFixed(2)}
-                        </div>
-                        <span
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                            g.cancelado
-                              ? "bg-red-100 text-red-700"
-                              : g.estado_pago === "PAGADA"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : g.estado_pago === "PARCIAL"
-                              ? "bg-blue-100 text-blue-800"
-                              : "bg-amber-100 text-amber-800"
-                          }`}
-                        >
-                          {g.cancelado ? "CANCELADA" : g.estado_pago || "PAGADA"}
-                        </span>
-                      </div>
+                      <div className="text-right space-y-1">
+																							<div className="font-bold text-slate-900">
+																									${Number(g.monto || 0).toFixed(2)}
+																							</div>
+																							<div className="flex flex-col items-end gap-1">
+																									<span
+																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+																													g.cancelado
+																															? "bg-red-100 text-red-700"
+																															: g.estado_pago === "PAGADA"
+																															? "bg-emerald-100 text-emerald-800"
+																															: g.estado_pago === "PARCIAL"
+																															? "bg-blue-100 text-blue-800"
+																															: "bg-amber-100 text-amber-800"
+																											}`}
+																									>
+																											{g.cancelado ? "CANCELADA" : g.estado_pago || "PAGADA"}
+																									</span>
+																									<span
+																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+																													g.synced
+																															? "bg-emerald-50 text-emerald-700 border-emerald-200"
+																															: "bg-slate-100 text-amber-800 border-amber-300"
+																											}`}
+																									>
+																											{g.synced ? "-Sync OK" : "-Pendiente sync"}
+																									</span>
+																							</div>
+																					</div>
                     </div>
 
                     {renglones.length > 0 && (
@@ -3327,6 +3665,25 @@ export default function App() {
                           className="text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg font-bold"
                         >
                           + Abonar parcial
+                        </button>
+                      )}
+
+																						{c.cancelado || c.estado_pago === "CANCELADA" ? (
+                        <div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
+                          <b>Cancelada:</b>{" "}
+                          {c.razon_cancelacion || "Sin razón especificada"}
+                          {c.fecha_cancelacion ? ` (${c.fecha_cancelacion})` : ""}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setItemParaCancelar({ tipo: "compra", item: c });
+                            setRazonCancelacion("");
+                          }}
+                          className="text-[11px] text-rose-600 hover:underline font-semibold"
+                        >
+                          Cancelar
                         </button>
                       )}
 
@@ -3384,6 +3741,144 @@ export default function App() {
         </div>
       )}
 
+						{tab === "reportes" && (() => {
+								const comprasActivas = historialCompras.filter(
+										(c) => !c.cancelado && c.estado_pago !== "CANCELADA"
+								);
+								const gastosActivos = historialGastos.filter(
+										(g) => !g.cancelado && g.estado_pago !== "CANCELADA"
+								);
+
+								const totalCompras = comprasActivas.reduce(
+										(acc, c) => acc + Math.abs(Number(c.total) || 0),
+										0
+								);
+								const totalGastos = gastosActivos.reduce(
+										(acc, g) => acc + Math.abs(Number(g.monto) || 0),
+										0
+								);
+
+								const totalPdv = movimientosCaja
+										.filter((m) => m.tipo === "RETIRO_PDV")
+										.reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+
+								const totalCajaGeneral = movimientosCaja
+										.filter((m) => m.tipo === "RECEPCION_CAJA_GENERAL")
+										.reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+
+								const totalTraspasosEnviados = movimientosCaja
+										.filter((m) => m.tipo === "TRASPASO_ENVIADO")
+										.reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+
+								const movimientosReferenciados = movimientosCaja.filter(
+										(m) =>
+												m.tipo === "RETIRO_PDV" ||
+												m.tipo === "RECEPCION_CAJA_GENERAL" ||
+												m.referencia_externa ||
+												m.traspaso_id
+								);
+
+								return (
+										<div className="p-4 space-y-4">
+												<div className="grid grid-cols-2 gap-2.5 text-xs">
+														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+																<div className="text-[10px] font-bold text-slate-500 uppercase">
+																		Ingresos desde PDV
+																</div>
+																<div className="text-base font-extrabold text-emerald-700 mt-0.5">
+																		${totalPdv.toFixed(2)}
+																</div>
+														</div>
+
+														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+																<div className="text-[10px] font-bold text-slate-500 uppercase">
+																		Caja General recibida
+																</div>
+																<div className="text-base font-extrabold text-slate-900 mt-0.5">
+																		${totalCajaGeneral.toFixed(2)}
+																</div>
+														</div>
+
+														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+																<div className="text-[10px] font-bold text-slate-500 uppercase">
+																		Compras activas
+																</div>
+																<div className="text-base font-extrabold text-blue-700 mt-0.5">
+																		${totalCompras.toFixed(2)}
+																</div>
+														</div>
+
+														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+																<div className="text-[10px] font-bold text-slate-500 uppercase">
+																		Gastos caja chica
+																</div>
+																<div className="text-base font-extrabold text-rose-700 mt-0.5">
+																		${totalGastos.toFixed(2)}
+																</div>
+														</div>
+												</div>
+
+												<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-1.5 text-xs">
+														<h2 className="text-xs font-bold text-slate-600 uppercase">
+																Amarres de Efectivo y Traspasos QR
+														</h2>
+														<div className="flex justify-between">
+																<span className="text-slate-600">Efectivo disponible actual:</span>
+																<span className="font-extrabold text-emerald-800">
+																		${Number(resumenEfectivo.disponible || 0).toFixed(2)}
+																</span>
+														</div>
+														<div className="flex justify-between">
+																<span className="text-slate-600">Traspasos enviados (QR):</span>
+																<span className="font-bold text-amber-700">
+																		${totalTraspasosEnviados.toFixed(2)}
+																</span>
+														</div>
+														<div className="flex justify-between">
+																<span className="text-slate-600">Traspasos recibidos (QR):</span>
+																<span className="font-bold text-emerald-700">
+																		${Number(resumenEfectivo.traspasosRecibidos || 0).toFixed(2)}
+																</span>
+														</div>
+												</div>
+
+												<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-2">
+														<h2 className="text-xs font-bold text-slate-600 uppercase">
+																Bitácora de Referencias (PDV / Caja General / QR)
+														</h2>
+														{movimientosReferenciados.length === 0 ? (
+																<p className="text-xs text-slate-400">
+																		Sin movimientos con referencia o traspaso en el alcance actual.
+																</p>
+														) : (
+																<div className="divide-y divide-slate-100 text-xs">
+																		{movimientosReferenciados.map((m) => (
+																				<div key={m.id} className="py-2 flex justify-between items-start gap-2">
+																						<div>
+																								<div className="font-bold text-slate-800">
+																										{m.tipo} {m.origen_tipo ? `(${m.origen_tipo})` : ""}
+																								</div>
+																								<div className="text-[11px] text-slate-500">
+																										{m.fecha} • {m.usuario_nombre || m.usuario_id}
+																										{m.referencia_externa ? ` • Ref: ${m.referencia_externa}` : ""}
+																										{m.traspaso_id ? ` • ${m.traspaso_id}` : ""}
+																								</div>
+																								{m.motivo && (
+																										<div className="text-[11px] text-slate-600">{m.motivo}</div>
+																								)}
+																						</div>
+																						<div className="font-extrabold text-slate-900 whitespace-nowrap">
+																								${Number(m.monto || 0).toFixed(2)}
+																						</div>
+																				</div>
+																		))}
+																</div>
+														)}
+												</div>
+										</div>
+								);
+						})()}
+
       {ultimaCompra && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-xl">
@@ -3423,6 +3918,55 @@ export default function App() {
           </div>
         </div>
       )}
+						
+						{itemParaCancelar && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+          <form
+            onSubmit={handleConfirmarCancelacion}
+            className="bg-white rounded-2xl p-5 max-w-sm w-full space-y-3 shadow-xl"
+          >
+            <h3 className="font-bold text-base text-rose-700">
+              Cancelar {itemParaCancelar.item.folio}
+            </h3>
+            <p className="text-xs text-slate-600">
+              El movimiento quedará registrado como <b>CANCELADA</b> con su
+              razón. Después podrás crear uno nuevo si necesitas corregirlo.
+            </p>
+            <div>
+              <label className="text-xs font-semibold text-slate-700">
+                Razón de cancelación (obligatoria)
+              </label>
+              <textarea
+                rows={2}
+                required
+                placeholder="Ej. Kilos mal capturados, proveedor equivocado, transferencia duplicada..."
+                value={razonCancelacion}
+                onChange={(e) => setRazonCancelacion(e.target.value)}
+                className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setItemParaCancelar(null);
+                  setRazonCancelacion("");
+                }}
+                className="flex-1 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-600"
+              >
+                Volver
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+              >
+                Confirmar Cancelación
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+						
     </div>
   );
 }

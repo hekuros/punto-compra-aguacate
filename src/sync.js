@@ -16,6 +16,110 @@ export function obtenerIdDispositivo() {
   return id;
 }
 
+export function leerDatosTelefono() {
+  if (typeof window === "undefined" || typeof navigator === "undefined") {
+    return { resumen: "Entorno no navegador", detalle: {} };
+  }
+
+  const ua = navigator.userAgent || "";
+  const esMovil = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const plataforma =
+    navigator.userAgentData?.platform || navigator.platform || "Desconocida";
+  const idioma = navigator.language || "";
+  const zonaHoraria =
+    Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  const pantalla = `${window.screen?.width || 0}x${window.screen?.height || 0}`;
+  const memoriaGb = navigator.deviceMemory || null;
+  const nucleos = navigator.hardwareConcurrency || null;
+  const esPwa =
+    window.matchMedia?.("(display-mode: standalone)").matches ||
+    Boolean(window.navigator.standalone);
+
+  const detalle = {
+    es_movil: esMovil,
+    es_pwa: esPwa,
+    plataforma,
+    pantalla,
+    idioma,
+    zona_horaria: zonaHoraria,
+    memoria_gb: memoriaGb,
+    nucleos_cpu: nucleos,
+    user_agent: ua
+  };
+
+  const partes = [
+    esMovil ? "Móvil" : "Escritorio",
+    esPwa ? "PWA" : "Navegador",
+    plataforma,
+    pantalla !== "0x0" ? pantalla : null,
+    memoriaGb ? `${memoriaGb}GB RAM` : null
+  ].filter(Boolean);
+
+  return {
+    resumen: partes.join(" · "),
+    detalle
+  };
+}
+
+export async function registrarDispositivoAlLogin(usuario) {
+  if (!navigator.onLine || !usuario?.id) {
+    return { ok: true, bloqueado: false, offline: true };
+  }
+
+  const dispositivoId = obtenerIdDispositivo();
+  const ahoraISO = new Date().toISOString();
+  const { resumen, detalle } = leerDatosTelefono();
+
+  const { data: existente, error: errConsulta } = await supabase
+    .from("dispositivos_registrados")
+    .select("dispositivo_id, autorizado, motivo_bloqueo, tipo_dispositivo")
+    .eq("dispositivo_id", dispositivoId)
+    .maybeSingle();
+
+  if (errConsulta) {
+    throw new Error(`Error al verificar dispositivo: ${errConsulta.message}`);
+  }
+
+  if (existente && existente.autorizado === false) {
+    return {
+      ok: false,
+      bloqueado: true,
+      motivo:
+        existente.motivo_bloqueo ||
+        "Este dispositivo fue rechazado o revocado por administración."
+    };
+  }
+
+  const tipoGuardado =
+    localStorage.getItem("acopio_tipo_dispositivo") ||
+    existente?.tipo_dispositivo ||
+    (detalle.es_movil ? "PERSONAL" : "CORPORATIVO");
+
+  const payload = {
+    dispositivo_id: dispositivoId,
+    autorizado: true,
+    motivo_bloqueo: "",
+    tipo_dispositivo: tipoGuardado,
+    ultimo_usuario_id: usuario.id,
+    ultimo_usuario_nombre: usuario.nombre || "",
+    info_dispositivo: resumen,
+    datos_telefono: detalle,
+    updated_at: ahoraISO
+  };
+
+  const { error: errUpsert } = await supabase
+    .from("dispositivos_registrados")
+    .upsert([payload], { onConflict: "dispositivo_id" });
+
+  if (errUpsert) {
+    throw new Error(
+      `Error al enviar datos del dispositivo a Admin D0: ${errUpsert.message}`
+    );
+  }
+
+  return { ok: true, bloqueado: false, dispositivoId, resumen };
+}
+
 async function descargarUsuarios() {
   if (!db.usuarios) return;
   const { data, error } = await supabase
@@ -76,17 +180,21 @@ async function registrarDispositivoYSesion(dispositivoId = obtenerIdDispositivo(
     usuarioNombre = usr?.nombre || "";
   }
 
-  const tipoGuardado = localStorage.getItem("acopio_tipo_dispositivo");
+  const { resumen, detalle } = leerDatosTelefono();
+  const tipoGuardado =
+    localStorage.getItem("acopio_tipo_dispositivo") ||
+    (detalle.es_movil ? "PERSONAL" : "CORPORATIVO");
+
   const payload = {
     dispositivo_id: dispositivoId,
+    tipo_dispositivo: tipoGuardado,
     ultimo_usuario_id: usuarioActivoId || null,
     ultimo_usuario_nombre: usuarioNombre,
+    info_dispositivo: resumen,
+    datos_telefono: detalle,
     updated_at: new Date().toISOString()
+    // NO incluir "autorizado" aquí
   };
-
-  if (tipoGuardado) {
-    payload.tipo_dispositivo = tipoGuardado;
-  }
 
   const { error } = await supabase
     .from("dispositivos_registrados")
@@ -776,6 +884,7 @@ export async function sincronizarConSupabase() {
         id: f.id,
         traspaso_id: f.traspaso_id || null,
         fecha: fechaONull(f.fecha),
+        created_at: f.created_at || f.updated_at || new Date().toISOString(),
         usuario_id: f.usuario_id || null,
         usuario_nombre: f.usuario_nombre || "",
         usuario_destino_id: f.usuario_destino_id || null,
@@ -784,6 +893,9 @@ export async function sincronizarConSupabase() {
         usuario_origen_nombre: f.usuario_origen_nombre || "",
         tipo: f.tipo,
         estado_traspaso: f.estado_traspaso || null,
+        origen_tipo: f.origen_tipo || "",
+        referencia_externa: f.referencia_externa || "",
+        motivo: f.motivo || "",
         referencia_id: f.referencia_id || null,
         tipo_referencia: f.tipo_referencia || null,
         concepto: f.concepto || "",

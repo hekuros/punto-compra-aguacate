@@ -1404,13 +1404,15 @@ export async function calcularEfectivoEnMano(usuarioId) {
     if (usuarioId && f.usuario_id !== usuarioId) continue;
     const monto = Number(f.monto) || 0;
     if (
-      f.tipo === "FONDO_INICIAL" ||
-      f.tipo === "VENTA_EFECTIVO" ||
-      f.tipo === "DEVOLUCION_EXCEDENTE_EFECTIVO" ||
-      f.tipo === "ABONO_EFECTIVO"
-    ) {
-      entradas += monto;
-    } else if (f.tipo === "TRASPASO_RECIBIDO") {
+  f.tipo === "FONDO_INICIAL" ||
+  f.tipo === "VENTA_EFECTIVO" ||
+  f.tipo === "DEVOLUCION_EXCEDENTE_EFECTIVO" ||
+  f.tipo === "ABONO_EFECTIVO" ||
+  f.tipo === "RETIRO_PDV" ||
+  f.tipo === "RECEPCION_CAJA_GENERAL"
+) {
+  entradas += monto;
+} else if (f.tipo === "TRASPASO_RECIBIDO") {
       traspasosRecibidos += monto;
     } else if (f.tipo === "TRASPASO_ENVIADO") {
       traspasosEnviados += monto;
@@ -1670,6 +1672,124 @@ export async function fusionarProveedores({
   return { origen, destino };
 }
 
+export async function registrarRetiroDesdePDV({
+  usuario,
+  monto,
+  referenciaExterna = "",
+  motivo = "",
+  concepto = "",
+  fechaOperacion = null
+}) {
+  if (!usuario || !usuario.id) {
+    throw new Error("Debes identificar al usuario responsable.");
+  }
+
+  const montoNum = Number(monto) || 0;
+  if (montoNum <= 0) {
+    throw new Error("El monto retirado del PDV debe ser mayor a 0.");
+  }
+
+  const refPdv = String(referenciaExterna || "").trim();
+  const motivoTexto = String(motivo || "").trim();
+  if (!refPdv && !motivoTexto) {
+    throw new Error(
+      "Ingresa la referencia/folio/sesión del PDV o el motivo del retiro."
+    );
+  }
+
+  const ahoraISO = new Date().toISOString();
+  const fecha = fechaOperacion || ahoraISO.slice(0, 10);
+  const conceptoFinal =
+    String(concepto || "").trim() ||
+    `Retiro de efectivo desde PDV${refPdv ? ` (${refPdv})` : ""}`;
+
+  const movimiento = {
+    id: generarUUID(),
+    fecha,
+    created_at: ahoraISO,
+    updated_at: ahoraISO,
+    usuario_id: usuario.id,
+    usuario_nombre: usuario.nombre,
+    tipo: "RETIRO_PDV",
+    monto: Number(montoNum.toFixed(2)),
+    concepto: conceptoFinal,
+    origen_tipo: "PDV",
+    referencia_externa: refPdv,
+    motivo: motivoTexto || conceptoFinal,
+    traspaso_id: null,
+    usuario_origen_id: null,
+    usuario_destino_id: usuario.id,
+    referencia_id: null,
+    tipo_referencia: "PDV",
+    synced: false
+  };
+
+  await db.flujo_efectivo.add(movimiento);
+  return movimiento;
+}
+
+export async function registrarRecepcionCajaGeneral({
+  usuario,
+  monto,
+  referenciaExterna = "",
+  motivo = "",
+  concepto = "",
+  fechaOperacion = null
+}) {
+  if (!usuario || !usuario.id) {
+    throw new Error("Debes identificar al usuario responsable.");
+  }
+
+  if (usuario.rol !== "admin") {
+    throw new Error(
+      "Solo el administrador puede recibir fondos desde la caja general del negocio."
+    );
+  }
+
+  const montoNum = Number(monto) || 0;
+  if (montoNum <= 0) {
+    throw new Error("El monto recibido de caja general debe ser mayor a 0.");
+  }
+
+  const refCaja = String(referenciaExterna || "").trim();
+  const motivoTexto = String(motivo || "").trim();
+  if (!refCaja && !motivoTexto) {
+    throw new Error(
+      "Ingresa la referencia/recibo de caja general o el motivo de la recepción."
+    );
+  }
+
+  const ahoraISO = new Date().toISOString();
+  const fecha = fechaOperacion || ahoraISO.slice(0, 10);
+  const conceptoFinal =
+    String(concepto || "").trim() ||
+    `Recepción desde Caja General${refCaja ? ` (${refCaja})` : ""}`;
+
+  const movimiento = {
+    id: generarUUID(),
+    fecha,
+    created_at: ahoraISO,
+    updated_at: ahoraISO,
+    usuario_id: usuario.id,
+    usuario_nombre: usuario.nombre,
+    tipo: "RECEPCION_CAJA_GENERAL",
+    monto: Number(montoNum.toFixed(2)),
+    concepto: conceptoFinal,
+    origen_tipo: "CAJA_GENERAL",
+    referencia_externa: refCaja,
+    motivo: motivoTexto || conceptoFinal,
+    traspaso_id: null,
+    usuario_origen_id: null,
+    usuario_destino_id: usuario.id,
+    referencia_id: null,
+    tipo_referencia: "CAJA_GENERAL",
+    synced: false
+  };
+
+  await db.flujo_efectivo.add(movimiento);
+  return movimiento;
+}
+
 export async function purgarRegistrosSincronizadosAntesDe(
   fechaCorteISO,
   usuarioIdFiltro = null
@@ -1806,3 +1926,4 @@ export async function obtenerIdsUsuariosVisibles(usuario) {
 
   return [usuario.id];
 }
+

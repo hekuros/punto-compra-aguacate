@@ -11,7 +11,14 @@ function generarId(prefijo) {
 export default function AdminPanel({ onVolverApp }) {
   const hoyISO = new Date().toISOString().slice(0, 10);
 
-  const [autenticadoAdmin, setAutenticadoAdmin] = useState(false);
+  const [flujoEfectivo, setFlujoEfectivo] = useState([]);
+		const [filtroTipoFlujo, setFiltroTipoFlujo] = useState("TODOS");
+		const [filtroOrigenFlujo, setFiltroOrigenFlujo] = useState("TODOS");
+		const [filtroUsuarioFlujo, setFiltroUsuarioFlujo] = useState("TODOS");
+		const [fechaDesdeFlujo, setFechaDesdeFlujo] = useState("");
+		const [fechaHastaFlujo, setFechaHastaFlujo] = useState("");
+		
+		const [autenticadoAdmin, setAutenticadoAdmin] = useState(false);
   const [adminUser, setAdminUser] = useState(null);
   const [pinAdmin, setPinAdmin] = useState("");
   const [errorLogin, setErrorLogin] = useState("");
@@ -105,34 +112,41 @@ export default function AdminPanel({ onVolverApp }) {
     setCargando(true);
     setMensaje("");
     try {
-      const [resUsr, resDev, resCmd, resProv, resFus] = await Promise.all([
-        supabase.from("usuarios").select("*").order("nombre"),
-        supabase
-          .from("dispositivos_registrados")
-          .select("*")
-          .order("updated_at", { ascending: false }),
-        supabase
-          .from("comandos_dispositivo")
-          .select("*")
-          .order("created_at", { ascending: false }),
-        supabase.from("proveedores").select("*").order("nombre"),
-        supabase
-          .from("fusiones_proveedores")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(20)
-      ]);
+      const [resUsr, resDev, resCmd, resProv, resFus, resFlujo] = await Promise.all([
+								supabase.from("usuarios").select("*").order("nombre"),
+								supabase
+										.from("dispositivos_registrados")
+										.select("*")
+										.order("updated_at", { ascending: false }),
+								supabase
+										.from("comandos_dispositivo")
+										.select("*")
+										.order("created_at", { ascending: false }),
+								supabase.from("proveedores").select("*").order("nombre"),
+								supabase
+										.from("fusiones_proveedores")
+										.select("*")
+										.order("created_at", { ascending: false })
+										.limit(20),
+								supabase
+										.from("flujo_efectivo")
+										.select("*")
+										.order("fecha", { ascending: false })
+										.limit(200)
+						]);
 
-      if (resUsr.error) throw resUsr.error;
-      if (resDev.error) throw resDev.error;
-      if (resCmd.error) throw resCmd.error;
-      if (resProv.error) throw resProv.error;
+						if (resUsr.error) throw resUsr.error;
+						if (resDev.error) throw resDev.error;
+						if (resCmd.error) throw resCmd.error;
+						if (resProv.error) throw resProv.error;
+						if (resFlujo.error) throw resFlujo.error;
 
-      setUsuarios(resUsr.data || []);
-      setDispositivos(resDev.data || []);
-      setComandos(resCmd.data || []);
-      setProveedores(resProv.data || []);
-      setFusiones(resFus.data || []);
+						setUsuarios(resUsr.data || []);
+						setDispositivos(resDev.data || []);
+						setComandos(resCmd.data || []);
+						setProveedores(resProv.data || []);
+						setFusiones(resFus.data || []);
+						setFlujoEfectivo(resFlujo.data || []);
     } catch (err) {
       setMensaje(`Error al cargar datos: ${err.message}`);
     } finally {
@@ -519,9 +533,10 @@ export default function AdminPanel({ onVolverApp }) {
         <div className="max-w-6xl mx-auto flex overflow-x-auto text-xs font-bold">
           {[
             { id: "usuarios", label: `Usuarios y Supervisores (${usuarios.length})` },
-            { id: "dispositivos", label: `Dispositivos (${dispositivos.length})` },
-            { id: "comandos", label: `Purgas Remotas (${comandos.length})` },
-            { id: "proveedores", label: `Fusión Proveedores (${proveedoresActivos.length})` }
+												{ id: "dispositivos", label: `Dispositivos (${dispositivos.length})` },
+												{ id: "comandos", label: `Purgas Remotas (${comandos.length})` },
+												{ id: "proveedores", label: `Fusión Proveedores (${proveedoresActivos.length})` },
+												{ id: "flujo", label: `Flujo Caja (${flujoEfectivo.length})` }
           ].map((tabItem) => (
             <button
               key={tabItem.id}
@@ -1078,6 +1093,188 @@ export default function AdminPanel({ onVolverApp }) {
             </div>
           </div>
         )}
+								{seccion === "flujo" && (() => {
+									const filtrados = flujoEfectivo.filter((m) => {
+											if (filtroTipoFlujo !== "TODOS" && m.tipo !== filtroTipoFlujo) return false;
+											if (
+													filtroOrigenFlujo !== "TODOS" &&
+													(m.origen_tipo || "") !== filtroOrigenFlujo
+											) {
+													return false;
+											}
+											if (filtroUsuarioFlujo !== "TODOS" && m.usuario_id !== filtroUsuarioFlujo) {
+													return false;
+											}
+											if (fechaDesdeFlujo && (m.fecha || "") < fechaDesdeFlujo) return false;
+											if (fechaHastaFlujo && (m.fecha || "") > fechaHastaFlujo) return false;
+											return true;
+									});
+
+									const totalPdv = filtrados
+											.filter((m) => m.tipo === "RETIRO_PDV")
+											.reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+
+									const totalCajaGeneral = filtrados
+											.filter((m) => m.tipo === "RECEPCION_CAJA_GENERAL")
+											.reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+
+									return (
+											<div className="space-y-4">
+													<div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+															<div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+																	<div className="text-[11px] font-bold text-slate-500 uppercase">
+																			Total Retiros PDV (filtro)
+																	</div>
+																	<div className="text-lg font-extrabold text-emerald-700 mt-1">
+																			${totalPdv.toFixed(2)}
+																	</div>
+															</div>
+															<div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+																	<div className="text-[11px] font-bold text-slate-500 uppercase">
+																			Total Caja General (filtro)
+																	</div>
+																	<div className="text-lg font-extrabold text-slate-900 mt-1">
+																			${totalCajaGeneral.toFixed(2)}
+																	</div>
+															</div>
+															<div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+																	<div className="text-[11px] font-bold text-slate-500 uppercase">
+																			Movimientos mostrados
+																	</div>
+																	<div className="text-lg font-extrabold text-blue-700 mt-1">
+																			{filtrados.length}
+																	</div>
+															</div>
+													</div>
+
+													<div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-5 gap-2.5 text-xs">
+															<div>
+																	<label className="font-semibold text-slate-600 block mb-1">Tipo</label>
+																	<select
+																			value={filtroTipoFlujo}
+																			onChange={(e) => setFiltroTipoFlujo(e.target.value)}
+																			className="w-full p-2 bg-slate-50 border border-slate-300 rounded-lg font-semibold"
+																	>
+																			<option value="TODOS">Todos los tipos</option>
+																			<option value="RETIRO_PDV">RETIRO_PDV</option>
+																			<option value="RECEPCION_CAJA_GENERAL">RECEPCION_CAJA_GENERAL</option>
+																			<option value="TRASPASO_ENVIADO">TRASPASO_ENVIADO</option>
+																			<option value="TRASPASO_RECIBIDO">TRASPASO_RECIBIDO</option>
+																			<option value="DEVOLUCION_EXCEDENTE_EFECTIVO">
+																					DEVOLUCION_EXCEDENTE_EFECTIVO
+																			</option>
+																	</select>
+															</div>
+
+															<div>
+																	<label className="font-semibold text-slate-600 block mb-1">Origen</label>
+																	<select
+																			value={filtroOrigenFlujo}
+																			onChange={(e) => setFiltroOrigenFlujo(e.target.value)}
+																			className="w-full p-2 bg-slate-50 border border-slate-300 rounded-lg font-semibold"
+																	>
+																			<option value="TODOS">Todos los orígenes</option>
+																			<option value="PDV">PDV</option>
+																			<option value="CAJA_GENERAL">CAJA_GENERAL</option>
+																	</select>
+															</div>
+
+															<div>
+																	<label className="font-semibold text-slate-600 block mb-1">Usuario</label>
+																	<select
+																			value={filtroUsuarioFlujo}
+																			onChange={(e) => setFiltroUsuarioFlujo(e.target.value)}
+																			className="w-full p-2 bg-slate-50 border border-slate-300 rounded-lg font-semibold"
+																	>
+																			<option value="TODOS">Todos los usuarios</option>
+																			{usuarios.map((u) => (
+																					<option key={u.id} value={u.id}>
+																							{u.nombre}
+																					</option>
+																			))}
+																	</select>
+															</div>
+
+															<div>
+																	<label className="font-semibold text-slate-600 block mb-1">Desde</label>
+																	<input
+																			type="date"
+																			value={fechaDesdeFlujo}
+																			onChange={(e) => setFechaDesdeFlujo(e.target.value)}
+																			className="w-full p-2 border border-slate-300 rounded-lg"
+																	/>
+															</div>
+
+															<div>
+																	<label className="font-semibold text-slate-600 block mb-1">Hasta</label>
+																	<input
+																			type="date"
+																			value={fechaHastaFlujo}
+																			onChange={(e) => setFechaHastaFlujo(e.target.value)}
+																			className="w-full p-2 border border-slate-300 rounded-lg"
+																	/>
+															</div>
+													</div>
+
+													<div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+															<div className="overflow-x-auto">
+																	<table className="w-full text-left text-xs">
+																			<thead className="bg-slate-50 text-slate-600 uppercase border-b border-slate-200">
+																					<tr>
+																							<th className="p-3">Fecha</th>
+																							<th className="p-3">Usuario</th>
+																							<th className="p-3">Tipo / Origen</th>
+																							<th className="p-3">Referencia / Motivo</th>
+																							<th className="p-3 text-right">Monto</th>
+																					</tr>
+																			</thead>
+																			<tbody className="divide-y divide-slate-100">
+																					{filtrados.length === 0 ? (
+																							<tr>
+																									<td colSpan={5} className="p-4 text-center text-slate-400">
+																											No hay movimientos de efectivo con los filtros actuales.
+																									</td>
+																							</tr>
+																					) : (
+																							filtrados.map((m) => (
+																									<tr key={m.id}>
+																											<td className="p-3 whitespace-nowrap">{m.fecha || "—"}</td>
+																											<td className="p-3 font-semibold text-slate-800">
+																													{m.usuario_nombre || m.usuario_id || "—"}
+																											</td>
+																											<td className="p-3">
+																													<div className="font-bold text-slate-900">{m.tipo}</div>
+																													<div className="text-[10px] text-slate-500">
+																															{m.origen_tipo || "—"}
+																															{m.traspaso_id ? ` • ${m.traspaso_id}` : ""}
+																													</div>
+																											</td>
+																											<td className="p-3">
+																													<div className="font-semibold text-slate-700">
+																															{m.referencia_externa
+																																	? `Ref: ${m.referencia_externa}`
+																																	: m.concepto || "—"}
+																													</div>
+																													{m.motivo && (
+																															<div className="text-[11px] text-slate-500">
+																																	{m.motivo}
+																															</div>
+																													)}
+																											</td>
+																											<td className="p-3 text-right font-extrabold text-slate-900 whitespace-nowrap">
+																													${Number(m.monto || 0).toFixed(2)}
+																											</td>
+																									</tr>
+																							))
+																					)}
+																			</tbody>
+																	</table>
+															</div>
+													</div>
+											</div>
+									);
+							})()}
+								
       </main>
     </div>
   );
