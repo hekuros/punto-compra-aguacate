@@ -1546,9 +1546,6 @@ export default function App() {
           </button>
         </div>
 
-        {syncStatus.msg && (
-          <p className="text-xs text-emerald-100 mt-1">{syncStatus.msg}</p>
-        )}
 								{syncStatus.msg && (
           <p className="text-xs text-emerald-100 mt-1">{syncStatus.msg}</p>
         )}
