@@ -3455,24 +3455,24 @@ export default function App() {
                         </>
                       )}
 
-																						{g.cancelado || g.estado_pago === "CANCELADA" ? (
-                        <div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
-                          <b>Cancelada:</b>{" "}
-                          {g.razon_cancelacion || "Sin razón especificada"}
-                          {g.fecha_cancelacion ? ` (${g.fecha_cancelacion})` : ""}
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setItemParaCancelar({ tipo: "gasto", item: g });
-                            setRazonCancelacion("");
-                          }}
-                          className="text-[11px] text-rose-600 hover:underline font-semibold"
-                        >
-                          Cancelar
-                        </button>
-                      )}
+																							{c.cancelado || c.estado_pago === "CANCELADA" ? (
+																									<div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
+																											<b>Cancelada:</b>{" "}
+																											{c.razon_cancelacion || "Sin razón especificada"}
+																											{c.fecha_cancelacion ? ` (${c.fecha_cancelacion})` : ""}
+																									</div>
+																							) : (
+																									<button
+																											type="button"
+																											onClick={() => {
+																													setItemParaCancelar({ tipo: "compra", item: c });
+																													setRazonCancelacion("");
+																											}}
+																											className="text-[11px] text-rose-600 hover:underline font-semibold"
+																									>
+																											Cancelar
+																									</button>
+																							)}
 
                       {c.es_retroactivo && (
                         <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
@@ -3669,24 +3669,24 @@ export default function App() {
                         </button>
                       )}
 
-																						{c.cancelado || c.estado_pago === "CANCELADA" ? (
-                        <div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
-                          <b>Cancelada:</b>{" "}
-                          {c.razon_cancelacion || "Sin razón especificada"}
-                          {c.fecha_cancelacion ? ` (${c.fecha_cancelacion})` : ""}
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setItemParaCancelar({ tipo: "compra", item: c });
-                            setRazonCancelacion("");
-                          }}
-                          className="text-[11px] text-rose-600 hover:underline font-semibold"
-                        >
-                          Cancelar
-                        </button>
-                      )}
+																							{g.cancelado || g.estado_pago === "CANCELADA" ? (
+																									<div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
+																											<b>Cancelada:</b>{" "}
+																											{g.razon_cancelacion || "Sin razón especificada"}
+																											{g.fecha_cancelacion ? ` (${g.fecha_cancelacion})` : ""}
+																									</div>
+																							) : (
+																									<button
+																											type="button"
+																											onClick={() => {
+																													setItemParaCancelar({ tipo: "gasto", item: g });
+																													setRazonCancelacion("");
+																											}}
+																											className="text-[11px] text-rose-600 hover:underline font-semibold"
+																									>
+																											Cancelar
+																									</button>
+																							)}
 
                       {g.es_retroactivo && (
                         <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
