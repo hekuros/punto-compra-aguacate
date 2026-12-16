@@ -4,7 +4,10 @@ import React, { useState, useEffect, useRef } from "react";
 import QRCode from "qrcode";
 import { db, inicializarDatosLocales, actualizarPrecioProducto } from "./db";
 import {
-		registrarRetiroDesdePDV,
+
+		cancelarCompraConRazon,
+  cancelarGastoConRazon,
+  registrarRetiroDesdePDV,
   registrarRecepcionCajaGeneral,
   autenticarUsuarioPorPin,
   obtenerOCrearProveedor,
@@ -140,7 +143,10 @@ export default function App() {
   const [conceptoGastoSeleccionadoId, setConceptoGastoSeleccionadoId] = useState("");
   const [gastoCuentaContable, setGastoCuentaContable] = useState("");
 
-  const [abonoTarget, setAbonoTarget] = useState(null);
+  const [itemParaCancelar, setItemParaCancelar] = useState(null); // { tipo: "compra" | "gasto", item }
+  const [razonCancelacion, setRazonCancelacion] = useState("");
+		
+		const [abonoTarget, setAbonoTarget] = useState(null);
   const [abonoMonto, setAbonoMonto] = useState("");
   const [abonoFecha, setAbonoFecha] = useState(hoyISO);
   const [abonoMetodo, setAbonoMetodo] = useState("EFECTIVO");
@@ -213,7 +219,8 @@ export default function App() {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
 
-  const [syncStatus, setSyncStatus] = useState({ syncing: false, msg: "" });
+  const [mensajeAviso, setMensajeAviso] = useState("");
+		const [syncStatus, setSyncStatus] = useState({ syncing: false, msg: "" });
   const [ultimaCompra, setUltimaCompra] = useState(null);
 
   const [provOrigenId, setProvOrigenId] = useState("");
@@ -592,6 +599,40 @@ export default function App() {
       setGastoCategoria(guardado.categoria);
       setGastoCuentaContable(guardado.cuenta_contable || "");
       alert(`Concepto "${guardado.nombre}" guardado en el catálogo.`);
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+		async function handleConfirmarCancelacion(e) {
+    e.preventDefault();
+    if (!itemParaCancelar) return;
+
+    try {
+      if (!razonCancelacion.trim()) {
+        alert("La razón de cancelación es obligatoria.");
+        return;
+      }
+
+      if (itemParaCancelar.tipo === "compra") {
+        await cancelarCompraConRazon(
+          itemParaCancelar.item.id,
+          razonCancelacion,
+          usuarioActual
+        );
+        setMensajeAviso(`Compra ${itemParaCancelar.item.folio} cancelada.`);
+      } else {
+        await cancelarGastoConRazon(
+          itemParaCancelar.item.id,
+          razonCancelacion,
+          usuarioActual
+        );
+        setMensajeAviso(`Gasto ${itemParaCancelar.item.folio} cancelado.`);
+      }
+
+      setItemParaCancelar(null);
+      setRazonCancelacion("");
+      await cargarDatos(usuarioActual);
     } catch (err) {
       alert(err.message);
     }
@@ -1507,6 +1548,14 @@ export default function App() {
 
         {syncStatus.msg && (
           <p className="text-xs text-emerald-100 mt-1">{syncStatus.msg}</p>
+        )}
+								{syncStatus.msg && (
+          <p className="text-xs text-emerald-100 mt-1">{syncStatus.msg}</p>
+        )}
+        {mensajeAviso && (
+          <p className="text-xs bg-emerald-950/60 text-emerald-100 px-2.5 py-1 rounded-lg mt-1.5 font-semibold">
+            {mensajeAviso}
+          </p>
         )}
       </header>
 
@@ -3406,6 +3455,25 @@ export default function App() {
                         </>
                       )}
 
+																						{g.cancelado || g.estado_pago === "CANCELADA" ? (
+                        <div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
+                          <b>Cancelada:</b>{" "}
+                          {g.razon_cancelacion || "Sin razón especificada"}
+                          {g.fecha_cancelacion ? ` (${g.fecha_cancelacion})` : ""}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setItemParaCancelar({ tipo: "gasto", item: g });
+                            setRazonCancelacion("");
+                          }}
+                          className="text-[11px] text-rose-600 hover:underline font-semibold"
+                        >
+                          Cancelar
+                        </button>
+                      )}
+
                       {c.es_retroactivo && (
                         <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
                           Retroactiva: {c.motivo_retroactivo}
@@ -3598,6 +3666,25 @@ export default function App() {
                           className="text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg font-bold"
                         >
                           + Abonar parcial
+                        </button>
+                      )}
+
+																						{c.cancelado || c.estado_pago === "CANCELADA" ? (
+                        <div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
+                          <b>Cancelada:</b>{" "}
+                          {c.razon_cancelacion || "Sin razón especificada"}
+                          {c.fecha_cancelacion ? ` (${c.fecha_cancelacion})` : ""}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setItemParaCancelar({ tipo: "compra", item: c });
+                            setRazonCancelacion("");
+                          }}
+                          className="text-[11px] text-rose-600 hover:underline font-semibold"
+                        >
+                          Cancelar
                         </button>
                       )}
 
@@ -3832,6 +3919,55 @@ export default function App() {
           </div>
         </div>
       )}
+						
+						{itemParaCancelar && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+          <form
+            onSubmit={handleConfirmarCancelacion}
+            className="bg-white rounded-2xl p-5 max-w-sm w-full space-y-3 shadow-xl"
+          >
+            <h3 className="font-bold text-base text-rose-700">
+              Cancelar {itemParaCancelar.item.folio}
+            </h3>
+            <p className="text-xs text-slate-600">
+              El movimiento quedará registrado como <b>CANCELADA</b> con su
+              razón. Después podrás crear uno nuevo si necesitas corregirlo.
+            </p>
+            <div>
+              <label className="text-xs font-semibold text-slate-700">
+                Razón de cancelación (obligatoria)
+              </label>
+              <textarea
+                rows={2}
+                required
+                placeholder="Ej. Kilos mal capturados, proveedor equivocado, transferencia duplicada..."
+                value={razonCancelacion}
+                onChange={(e) => setRazonCancelacion(e.target.value)}
+                className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setItemParaCancelar(null);
+                  setRazonCancelacion("");
+                }}
+                className="flex-1 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-600"
+              >
+                Volver
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+              >
+                Confirmar Cancelación
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+						
     </div>
   );
 }
