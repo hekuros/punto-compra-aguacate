@@ -1808,7 +1808,7 @@ export default function App() {
                   <div className="flex justify-between items-center text-sm font-semibold text-slate-800">
                     <span>{prod.nombre}</span>
                     <span className="text-emerald-700 font-bold">
-                      ${(kg * precio).toFixed(2)}
+                      /${(kg * precio).toFixed(2)}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
