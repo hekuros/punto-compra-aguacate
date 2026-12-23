@@ -851,31 +851,120 @@ export async function reembolsarSobranteAProveedor({
   return { reembolsoId };
 }
 
+function obtenerAyerISO(hoyISO) {
+  const base = new Date(`${hoyISO}T12:00:00`);
+  base.setDate(base.getDate() - 1);
+  return base.toISOString().slice(0, 10);
+}
+
+export async function evaluarPermisoCancelacion(registro, usuario) {
+  if (!registro) {
+    return { permitido: false, motivoBloqueo: "Movimiento no encontrado." };
+  }
+  if (!usuario || !usuario.id) {
+    return { permitido: false, motivoBloqueo: "Debes iniciar sesión." };
+  }
+  if (registro.cancelado || registro.estado_pago === "CANCELADA") {
+    return { permitido: false, motivoBloqueo: "Este movimiento ya está cancelado." };
+  }
+
+  const hoyISO = new Date().toISOString().slice(0, 10);
+  const ayerISO = obtenerAyerISO(hoyISO);
+  const fechaMov = String(registro.fecha || hoyISO).slice(0, 10);
+  const dentroVentana = fechaMov >= ayerISO; // Hoy o ayer
+
+  const rol = String(usuario.rol || "comprador").toLowerCase();
+  const esAdmin = rol === "admin";
+  const esSupervisor = rol === "supervisor";
+  const esAutor = registro.usuario_id === usuario.id;
+
+  let alcanceSupervisor = false;
+  if (esSupervisor && !esAdmin && db.usuarios) {
+    const usrAutor = await db.usuarios.get(registro.usuario_id);
+    alcanceSupervisor =
+      registro.usuario_id === usuario.id || usrAutor?.supervisor_id === usuario.id;
+  }
+
+  if (dentroVentana) {
+    if (esAdmin || alcanceSupervisor || esAutor) {
+      return {
+        permitido: true,
+        nivel: 1,
+        fueraVentana: false,
+        hoyISO
+      };
+    }
+    return {
+      permitido: false,
+      motivoBloqueo: "Solo el autor, su supervisor o el administrador pueden cancelar este movimiento."
+    };
+  }
+
+  // Nivel 2: fecha anterior a ayer (requiere supervisor con alcance o admin)
+  if (esAdmin || alcanceSupervisor) {
+    return {
+      permitido: true,
+      nivel: 2,
+      fueraVentana: true,
+      hoyISO
+    };
+  }
+
+  return {
+    permitido: false,
+    motivoBloqueo:
+      "Movimiento de hace 2 días o más: requiere autorización de tu supervisor o del administrador."
+  };
+}
+
 export async function cancelarCompraConRazon(compraId, razon, usuario) {
-  const razonLimpia = (razon || "").trim();
+  const compra = await db.compras.get(compraId);
+  const evalPermiso = await evaluarPermisoCancelacion(compra, usuario);
+  if (!evalPermiso.permitido) {
+    throw new Error(evalPermiso.motivoBloqueo);
+  }
+
+  const razonLimpia = String(razon || "").trim();
   if (!razonLimpia) {
     throw new Error("Debes escribir una razón obligatoria para cancelar el movimiento.");
   }
-
-  const compra = await db.compras.get(compraId);
-  if (!compra) {
-    throw new Error("Movimiento no encontrado.");
+  if (evalPermiso.fueraVentana && razonLimpia.length < 15) {
+    throw new Error(
+      "Para movimientos de hace 2 días o más, explica el motivo con al menos 15 caracteres."
+    );
   }
-  if (compra.cancelado || compra.estado_pago === "CANCELADA") {
-    throw new Error("Este movimiento ya se encuentra cancelado.");
+
+  if (db.pagos_abonos) {
+    const abonosActivos = (await db.pagos_abonos.toArray()).filter(
+      (a) =>
+        !a.anulado &&
+        a.referencia_id === compraId &&
+        (a.tipo_referencia || "COMPRA") === "COMPRA"
+    );
+    if (abonosActivos.length > 0) {
+      throw new Error(
+        "Esta compra ya tiene abonos parciales registrados; anula o ajusta primero los abonos antes de cancelarla."
+      );
+    }
   }
 
   const ahoraISO = new Date().toISOString();
   const hoyISO = ahoraISO.slice(0, 10);
+  const rol = String(usuario?.rol || "comprador").toLowerCase();
+  const requiereRevisionAdmin = evalPermiso.fueraVentana && rol !== "admin";
 
   await db.transaction("rw", db.compras, db.proveedores, async () => {
     await db.compras.update(compraId, {
       cancelado: true,
       estado_pago: "CANCELADA",
-      saldo_pendiente: 0,
       razon_cancelacion: razonLimpia,
       fecha_cancelacion: hoyISO,
       cancelado_por: usuario?.nombre || "Responsable",
+      cancelado_por_id: usuario?.id || null,
+      cancelacion_fuera_ventana: evalPermiso.fueraVentana,
+      estado_revision_admin: requiereRevisionAdmin
+        ? "PENDIENTE_REVISION_ADMIN"
+        : compra.estado_revision_admin,
       synced: false,
       updated_at: ahoraISO
     });
@@ -888,18 +977,16 @@ export async function cancelarCompraConRazon(compraId, razon, usuario) {
       const prov = await db.proveedores.get(compra.proveedor_id);
       if (prov) {
         const esDev = compra.tipo_movimiento === "DEVOLUCION";
-        const pendienteDoc =
-          compra.saldo_pendiente !== undefined
-            ? Number(compra.saldo_pendiente)
-            : Math.abs(compra.total || 0);
         const deltaReversion = esDev
-          ? Math.abs(pendienteDoc)
-          : -Math.abs(pendienteDoc);
+          ? Math.abs(compra.total || 0)
+          : -Math.abs(compra.total || 0);
         const nuevoSaldo = Number(
-          ((prov.saldo_pendiente || 0) + deltaReversion).toFixed(2)
+          Math.max(0, (prov.saldo_pendiente || 0) + deltaReversion).toFixed(2)
         );
         await db.proveedores.update(compra.proveedor_id, {
-          saldo_pendiente: nuevoSaldo
+          saldo_pendiente: nuevoSaldo,
+          synced: false,
+          updated_at: ahoraISO
         });
       }
     }
@@ -907,29 +994,52 @@ export async function cancelarCompraConRazon(compraId, razon, usuario) {
 }
 
 export async function cancelarGastoConRazon(gastoId, razon, usuario) {
-  const razonLimpia = (razon || "").trim();
+  const gasto = await db.gastos_caja_chica.get(gastoId);
+  const evalPermiso = await evaluarPermisoCancelacion(gasto, usuario);
+  if (!evalPermiso.permitido) {
+    throw new Error(evalPermiso.motivoBloqueo);
+  }
+
+  const razonLimpia = String(razon || "").trim();
   if (!razonLimpia) {
     throw new Error("Debes escribir una razón obligatoria para cancelar el gasto.");
   }
-
-  const gasto = await db.gastos_caja_chica.get(gastoId);
-  if (!gasto) {
-    throw new Error("Gasto no encontrado.");
+  if (evalPermiso.fueraVentana && razonLimpia.length < 15) {
+    throw new Error(
+      "Para movimientos de hace 2 días o más, explica el motivo con al menos 15 caracteres."
+    );
   }
-  if (gasto.cancelado || gasto.estado_pago === "CANCELADA") {
-    throw new Error("Este gasto ya se encuentra cancelado.");
+
+  if (db.pagos_abonos) {
+    const abonosActivos = (await db.pagos_abonos.toArray()).filter(
+      (a) =>
+        !a.anulado &&
+        a.referencia_id === gastoId &&
+        a.tipo_referencia === "GASTO"
+    );
+    if (abonosActivos.length > 0) {
+      throw new Error(
+        "Este gasto ya tiene abonos parciales registrados; anula o ajusta primero los abonos antes de cancelarlo."
+      );
+    }
   }
 
   const ahoraISO = new Date().toISOString();
   const hoyISO = ahoraISO.slice(0, 10);
+  const rol = String(usuario?.rol || "comprador").toLowerCase();
+  const requiereRevisionAdmin = evalPermiso.fueraVentana && rol !== "admin";
 
   await db.gastos_caja_chica.update(gastoId, {
     cancelado: true,
     estado_pago: "CANCELADA",
-    saldo_pendiente: 0,
     razon_cancelacion: razonLimpia,
     fecha_cancelacion: hoyISO,
     cancelado_por: usuario?.nombre || "Responsable",
+    cancelado_por_id: usuario?.id || null,
+    cancelacion_fuera_ventana: evalPermiso.fueraVentana,
+    estado_revision_admin: requiereRevisionAdmin
+      ? "PENDIENTE_REVISION_ADMIN"
+      : gasto.estado_revision_admin,
     synced: false,
     updated_at: ahoraISO
   });

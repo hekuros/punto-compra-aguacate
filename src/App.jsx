@@ -4,8 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import QRCode from "qrcode";
 import { db, inicializarDatosLocales, actualizarPrecioProducto } from "./db";
 import {
-
-		cancelarCompraConRazon,
+  cancelarCompraConRazon,
   cancelarGastoConRazon,
   registrarRetiroDesdePDV,
   registrarRecepcionCajaGeneral,
@@ -28,11 +27,15 @@ import {
   reembolsarSobranteAProveedor,
   fusionarProveedores,
   purgarRegistrosSincronizadosAntesDe,
-  obtenerIdsUsuariosVisibles
+  obtenerIdsUsuariosVisibles,
+  evaluarPermisoCancelacion
 } from "./operaciones";
 
-import { sincronizarConSupabase, registrarDispositivoAlLogin } from "./sync";
-import { obtenerIdDispositivo } from "./sync";
+import {
+  sincronizarConSupabase,
+  registrarDispositivoAlLogin,
+  obtenerIdDispositivo
+} from "./sync";
 
 const STORAGE_USER_KEY = "acopio_usuario_activo_id";
 
@@ -87,24 +90,25 @@ function esArchivoPDF(file) {
 }
 
 export default function App() {
+  const [permisosCancelacionMapa, setPermisosCancelacionMapa] = useState({});
   const [modoAdminWeb, setModoAdminWeb] = useState(
     () => new URLSearchParams(window.location.search).get("admin") === "1"
   );
   const hoyISO = new Date().toISOString().slice(0, 10);
 
   // Salida de efectivo desde PDV hacia este sistema
-		const [pdvMonto, setPdvMonto] = useState("");
-		const [pdvReferencia, setPdvReferencia] = useState("");
-		const [pdvMotivo, setPdvMotivo] = useState("");
-		const [pdvFecha, setPdvFecha] = useState(hoyISO);
+  const [pdvMonto, setPdvMonto] = useState("");
+  const [pdvReferencia, setPdvReferencia] = useState("");
+  const [pdvMotivo, setPdvMotivo] = useState("");
+  const [pdvFecha, setPdvFecha] = useState(hoyISO);
 
-		// Recepción de efectivo desde caja general del negocio (Admin)
-		const [cajaGenMonto, setCajaGenMonto] = useState("");
-		const [cajaGenReferencia, setCajaGenReferencia] = useState("");
-		const [cajaGenMotivo, setCajaGenMotivo] = useState("");
-		const [cajaGenFecha, setCajaGenFecha] = useState(hoyISO);
-		
-		const [tab, setTab] = useState("nueva");
+  // Recepción de efectivo desde caja general del negocio (Admin)
+  const [cajaGenMonto, setCajaGenMonto] = useState("");
+  const [cajaGenReferencia, setCajaGenReferencia] = useState("");
+  const [cajaGenMotivo, setCajaGenMotivo] = useState("");
+  const [cajaGenFecha, setCajaGenFecha] = useState(hoyISO);
+
+  const [tab, setTab] = useState("nueva");
   const [usuarios, setUsuarios] = useState([]);
   const [usuarioActual, setUsuarioActual] = useState(null);
 
@@ -143,10 +147,10 @@ export default function App() {
   const [conceptoGastoSeleccionadoId, setConceptoGastoSeleccionadoId] = useState("");
   const [gastoCuentaContable, setGastoCuentaContable] = useState("");
 
-  const [itemParaCancelar, setItemParaCancelar] = useState(null); // { tipo: "compra" | "gasto", item }
+  const [itemParaCancelar, setItemParaCancelar] = useState(null); // { tipo: "compra" | "gasto", item, fueraVentana }
   const [razonCancelacion, setRazonCancelacion] = useState("");
-		
-		const [abonoTarget, setAbonoTarget] = useState(null);
+
+  const [abonoTarget, setAbonoTarget] = useState(null);
   const [abonoMonto, setAbonoMonto] = useState("");
   const [abonoFecha, setAbonoFecha] = useState(hoyISO);
   const [abonoMetodo, setAbonoMetodo] = useState("EFECTIVO");
@@ -218,9 +222,12 @@ export default function App() {
   const [escaneandoQR, setEscaneandoQR] = useState(false);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
+  const syncEnCursoRef = useRef(false);
+  const usuarioActualRef = useRef(null);
+  usuarioActualRef.current = usuarioActual;
 
   const [mensajeAviso, setMensajeAviso] = useState("");
-		const [syncStatus, setSyncStatus] = useState({ syncing: false, msg: "" });
+  const [syncStatus, setSyncStatus] = useState({ syncing: false, msg: "" });
   const [ultimaCompra, setUltimaCompra] = useState(null);
 
   const [provOrigenId, setProvOrigenId] = useState("");
@@ -246,6 +253,32 @@ export default function App() {
       );
     }
   }, [usuarioActual, usuarios]);
+
+  useEffect(() => {
+    if (!usuarioActual?.id || modoAdminWeb) return;
+
+    const ejecutarAutoSync = () => {
+      if (navigator.onLine && document.visibilityState === "visible") {
+        handleSincronizar(true);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        ejecutarAutoSync();
+      }
+    };
+
+    window.addEventListener("online", ejecutarAutoSync);
+    document.addEventListener("visibilitychange", onVisibility);
+    const intervalo = setInterval(ejecutarAutoSync, 3 * 60 * 1000);
+
+    return () => {
+      window.removeEventListener("online", ejecutarAutoSync);
+      document.removeEventListener("visibilitychange", onVisibility);
+      clearInterval(intervalo);
+    };
+  }, [usuarioActual?.id, modoAdminWeb]);
 
   function detenerCamaraQR() {
     setEscaneandoQR(false);
@@ -287,29 +320,31 @@ export default function App() {
     const activos = listaUsuarios.filter((u) => u.activo !== false);
     setUsuarios(activos);
 
-    // En inicializarSesion() dentro de src/App.jsx:
-				const guardadoId = localStorage.getItem(STORAGE_USER_KEY);
-				if (guardadoId) {
-						const encontrado = activos.find((u) => u.id === guardadoId);
-						if (encontrado) {
-								if (navigator.onLine) {
-										try {
-												const resDisp = await registrarDispositivoAlLogin(encontrado);
-												if (!resDisp.ok && resDisp.bloqueado) {
-														localStorage.removeItem(STORAGE_USER_KEY);
-														setUsuarioActual(null);
-														setLoginError(resDisp.motivo);
-														if (activos.length > 0) setLoginUsuarioId(activos[0].id);
-														return;
-												}
-										} catch (err) {
-												console.warn("No se pudo verificar dispositivo al arrancar:", err.message);
-										}
-								}
-								setUsuarioActual(encontrado);
-								return;
-						}
-				}
+    const guardadoId = localStorage.getItem(STORAGE_USER_KEY);
+    if (guardadoId) {
+      const encontrado = activos.find((u) => u.id === guardadoId);
+      if (encontrado) {
+        if (navigator.onLine) {
+          try {
+            const resDisp = await registrarDispositivoAlLogin(encontrado);
+            if (!resDisp.ok && resDisp.bloqueado) {
+              localStorage.removeItem(STORAGE_USER_KEY);
+              setUsuarioActual(null);
+              setLoginError(resDisp.motivo);
+              if (activos.length > 0) setLoginUsuarioId(activos[0].id);
+              return;
+            }
+          } catch (err) {
+            console.warn(
+              "No se pudo verificar dispositivo al arrancar:",
+              err.message
+            );
+          }
+        }
+        setUsuarioActual(encontrado);
+        return;
+      }
+    }
 
     if (activos.length > 0) {
       setLoginUsuarioId(activos[0].id);
@@ -317,28 +352,28 @@ export default function App() {
   }
 
   async function handleIniciarSesion(e) {
-			e.preventDefault();
-			setLoginError("");
-			try {
-					const user = await autenticarUsuarioPorPin(loginUsuarioId, loginPin);
+    e.preventDefault();
+    setLoginError("");
+    try {
+      const user = await autenticarUsuarioPorPin(loginUsuarioId, loginPin);
 
-					if (navigator.onLine) {
-							const resDisp = await registrarDispositivoAlLogin(user);
-							if (!resDisp.ok && resDisp.bloqueado) {
-									localStorage.removeItem(STORAGE_USER_KEY);
-									setUsuarioActual(null);
-									setLoginError(resDisp.motivo);
-									return; // <-- Detiene el login aquí
-							}
-					}
+      if (navigator.onLine) {
+        const resDisp = await registrarDispositivoAlLogin(user);
+        if (!resDisp.ok && resDisp.bloqueado) {
+          localStorage.removeItem(STORAGE_USER_KEY);
+          setUsuarioActual(null);
+          setLoginError(resDisp.motivo);
+          return;
+        }
+      }
 
-					localStorage.setItem(STORAGE_USER_KEY, user.id);
-					setUsuarioActual(user);
-					setLoginPin("");
-			} catch (err) {
-					setLoginError(err.message);
-			}
-		}
+      localStorage.setItem(STORAGE_USER_KEY, user.id);
+      setUsuarioActual(user);
+      setLoginPin("");
+    } catch (err) {
+      setLoginError(err.message);
+    }
+  }
 
   function handleCerrarSesion() {
     detenerCamaraQR();
@@ -346,6 +381,7 @@ export default function App() {
     setUsuarioActual(null);
     setLoginPin("");
     setLoginError("");
+    setMensajeAviso("");
     setHistorialCompras([]);
     setHistorialGastos([]);
     setAdjuntosMapa({});
@@ -390,7 +426,9 @@ export default function App() {
     if (db.movimientos_proveedor) {
       const listaMovsProv = await db.movimientos_proveedor.toArray();
       listaMovsProv.sort((a, b) =>
-        (b.updated_at || b.fecha || "").localeCompare(a.updated_at || a.fecha || "")
+        (b.updated_at || b.fecha || "").localeCompare(
+          a.updated_at || a.fecha || ""
+        )
       );
       setMovimientosProveedor(listaMovsProv);
     }
@@ -418,7 +456,7 @@ export default function App() {
     const gastosUsuario = todosGastos.filter(esVisible);
 
     gastosUsuario.sort((a, b) =>
-      (b.fecha_captura || b.updated_at || a.fecha || "").localeCompare(
+      (b.fecha_captura || b.updated_at || b.fecha || "").localeCompare(
         a.fecha_captura || a.updated_at || a.fecha || ""
       )
     );
@@ -464,9 +502,20 @@ export default function App() {
     const movsUsuario = flujos
       .filter(esVisible)
       .sort((a, b) =>
-        (b.updated_at || b.fecha || "").localeCompare(a.updated_at || a.fecha || "")
+        (b.updated_at || b.fecha || "").localeCompare(
+          a.updated_at || a.fecha || ""
+        )
       );
     setMovimientosCaja(movsUsuario.slice(0, 30));
+
+    const mapaPermisos = {};
+    for (const c of comprasUsuario) {
+      mapaPermisos[c.id] = await evaluarPermisoCancelacion(c, usuario);
+    }
+    for (const g of gastosUsuario) {
+      mapaPermisos[g.id] = await evaluarPermisoCancelacion(g, usuario);
+    }
+    setPermisosCancelacionMapa(mapaPermisos);
 
     const efectivo = await calcularEfectivoEnMano(esAdmin ? null : usuario.id);
     setResumenEfectivo(efectivo);
@@ -495,52 +544,52 @@ export default function App() {
   }
 
   async function handleRegistrarRetiroPDV(e) {
-			e.preventDefault();
-			try {
-					const mov = await registrarRetiroDesdePDV({
-							usuario: usuarioActual,
-							monto: Number(pdvMonto) || 0,
-							referenciaExterna: pdvReferencia,
-							motivo: pdvMotivo,
-							fechaOperacion: pdvFecha
-					});
-					setPdvMonto("");
-					setPdvReferencia("");
-					setPdvMotivo("");
-					setPdvFecha(hoyISO);
-					alert(
-							`Salida desde PDV registrada (+$${Number(mov.monto).toFixed(2)}) en tu caja.`
-					);
-					await cargarDatos();
-			} catch (err) {
-					alert(err.message);
-			}
-		}
+    e.preventDefault();
+    try {
+      const mov = await registrarRetiroDesdePDV({
+        usuario: usuarioActual,
+        monto: Number(pdvMonto) || 0,
+        referenciaExterna: pdvReferencia,
+        motivo: pdvMotivo,
+        fechaOperacion: pdvFecha
+      });
+      setPdvMonto("");
+      setPdvReferencia("");
+      setPdvMotivo("");
+      setPdvFecha(hoyISO);
+      alert(
+        `Salida desde PDV registrada (+$${Number(mov.monto).toFixed(2)}) en tu caja.`
+      );
+      await cargarDatos();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
 
-		async function handleRegistrarRecepcionCajaGeneral(e) {
-				e.preventDefault();
-				try {
-						const mov = await registrarRecepcionCajaGeneral({
-								usuario: usuarioActual,
-								monto: Number(cajaGenMonto) || 0,
-								referenciaExterna: cajaGenReferencia,
-								motivo: cajaGenMotivo,
-								fechaOperacion: cajaGenFecha
-						});
-						setCajaGenMonto("");
-						setCajaGenReferencia("");
-						setCajaGenMotivo("");
-						setCajaGenFecha(hoyISO);
-						alert(
-								`Recepción desde Caja General registrada (+$${Number(mov.monto).toFixed(2)}).`
-						);
-						await cargarDatos();
-				} catch (err) {
-						alert(err.message);
-				}
-		}
-		
-		async function handleAltaProveedorTab(e) {
+  async function handleRegistrarRecepcionCajaGeneral(e) {
+    e.preventDefault();
+    try {
+      const mov = await registrarRecepcionCajaGeneral({
+        usuario: usuarioActual,
+        monto: Number(cajaGenMonto) || 0,
+        referenciaExterna: cajaGenReferencia,
+        motivo: cajaGenMotivo,
+        fechaOperacion: cajaGenFecha
+      });
+      setCajaGenMonto("");
+      setCajaGenReferencia("");
+      setCajaGenMotivo("");
+      setCajaGenFecha(hoyISO);
+      alert(
+        `Recepción desde Caja General registrada (+$${Number(mov.monto).toFixed(2)}).`
+      );
+      await cargarDatos();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async function handleAltaProveedorTab(e) {
     e.preventDefault();
     const prov = await handleCrearProveedorRapido(nuevoProvNombre, nuevoProvTel);
     if (prov) {
@@ -604,7 +653,7 @@ export default function App() {
     }
   }
 
-		async function handleConfirmarCancelacion(e) {
+  async function handleConfirmarCancelacion(e) {
     e.preventDefault();
     if (!itemParaCancelar) return;
 
@@ -1269,19 +1318,38 @@ export default function App() {
     await cargarDatos();
   }
 
-  async function handleSincronizar() {
-    setSyncStatus({ syncing: true, msg: "Sincronizando con Supabase..." });
+  async function handleSincronizar(silencioso = false) {
+    if (syncEnCursoRef.current) return;
+    if (!navigator.onLine) {
+      if (!silencioso) {
+        setSyncStatus({
+          syncing: false,
+          msg: "Sin conexión a internet. Tus datos siguen guardados localmente."
+        });
+      }
+      return;
+    }
+
+    const usrActual = usuarioActualRef.current || usuarioActual;
+    syncEnCursoRef.current = true;
+    setSyncStatus((prev) => ({
+      syncing: true,
+      msg: silencioso ? prev.msg : "Sincronizando con Supabase..."
+    }));
+
     try {
       const res = await sincronizarConSupabase();
-      let usuarioRefrescado = usuarioActual;
+      let usuarioRefrescado = usrActual;
 
       if (db.usuarios) {
         const listaUsuarios = await db.usuarios.toArray();
         const activos = listaUsuarios.filter((u) => u.activo !== false);
         setUsuarios(activos);
 
-        if (usuarioActual?.id) {
-          const actualizado = listaUsuarios.find((u) => u.id === usuarioActual.id);
+        if (usrActual?.id) {
+          const actualizado = listaUsuarios.find(
+            (u) => u.id === usrActual.id
+          );
           if (!actualizado || actualizado.activo === false) {
             handleCerrarSesion();
             setSyncStatus({
@@ -1295,20 +1363,33 @@ export default function App() {
         }
       }
 
+      const horaSync = new Date().toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit"
+      });
       setSyncStatus({
         syncing: false,
-        msg: res.msg || `Sincronizados ${res.syncedCount} registros.`
+        msg: silencioso
+          ? `Auto-sync ${horaSync}: ${res.msg || `${res.syncedCount ?? 0} reg.`}`
+          : res.msg || `Sincronizados ${res.syncedCount ?? 0} registros.`
       });
       await cargarDatos(usuarioRefrescado);
     } catch (err) {
-						if (String(err.message || "").toLowerCase().includes("bloqueado")) {
-								localStorage.setItem("acopio_dispositivo_bloqueado", "1");
-								handleCerrarSesion();
-								setLoginError(err.message);
-								return;
-						}
-						setSyncStatus({ syncing: false, msg: `Error: ${err.message}` });
-				}
+      if (String(err.message || "").toLowerCase().includes("bloqueado")) {
+        localStorage.setItem("acopio_dispositivo_bloqueado", "1");
+        handleCerrarSesion();
+        setLoginError(err.message);
+        return;
+      }
+      if (silencioso) {
+        console.warn("Auto-sync omitido por error de red:", err.message);
+        setSyncStatus((prev) => ({ ...prev, syncing: false }));
+      } else {
+        setSyncStatus({ syncing: false, msg: `Error: ${err.message}` });
+      }
+    } finally {
+      syncEnCursoRef.current = false;
+    }
   }
 
   async function handleFusionarProveedores(e) {
@@ -1434,9 +1515,12 @@ export default function App() {
             className="w-full text-xs text-slate-500 hover:text-slate-800 font-semibold pt-1"
           >
             Abrir Consola Web de Administración (D0)
-												<div className="text-[11px] text-center text-slate-400">
-														ID de este equipo: <span className="font-mono font-bold text-slate-600">{obtenerIdDispositivo()}</span>
-												</div>
+            <div className="text-[11px] text-center text-slate-400">
+              ID de este equipo:{" "}
+              <span className="font-mono font-bold text-slate-600">
+                {obtenerIdDispositivo()}
+              </span>
+            </div>
           </button>
         </form>
       </div>
@@ -1518,7 +1602,7 @@ export default function App() {
             )}
             <button
               type="button"
-              onClick={handleSincronizar}
+              onClick={() => handleSincronizar(false)}
               disabled={syncStatus.syncing}
               className="text-xs bg-emerald-800 hover:bg-emerald-900 px-3 py-1.5 rounded-full border border-emerald-500 font-semibold"
             >
@@ -1546,7 +1630,7 @@ export default function App() {
           </button>
         </div>
 
-								{syncStatus.msg && (
+        {syncStatus.msg && (
           <p className="text-xs text-emerald-100 mt-1">{syncStatus.msg}</p>
         )}
         {mensajeAviso && (
@@ -1612,7 +1696,7 @@ export default function App() {
         >
           Historial
         </button>
-								<button
+        <button
           type="button"
           onClick={() => setTab("reportes")}
           className={`flex-1 py-3 px-2 font-semibold border-b-2 whitespace-nowrap ${
@@ -1805,7 +1889,7 @@ export default function App() {
                   <div className="flex justify-between items-center text-sm font-semibold text-slate-800">
                     <span>{prod.nombre}</span>
                     <span className="text-emerald-700 font-bold">
-                      /${(kg * precio).toFixed(2)}
+                      ${(kg * precio).toFixed(2)}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
@@ -2214,7 +2298,9 @@ export default function App() {
                   onChange={(e) => setGastoPagadoAlInstante(e.target.checked)}
                   className="w-4 h-4 accent-emerald-600"
                 />
-                <span>Pagado al instante (desmarcar si queda pendiente/abonos)</span>
+                <span>
+                  Pagado al instante (desmarcar si queda pendiente/abonos)
+                </span>
               </label>
 
               <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
@@ -2246,7 +2332,7 @@ export default function App() {
             <h2 className="font-bold text-slate-600 uppercase">
               Corte de Caja — {usuarioActual.nombre}
             </h2>
-												
+
             <div className="flex justify-between">
               <span className="text-slate-600">Entradas / Fondos:</span>
               <span className="font-bold">
@@ -2268,7 +2354,8 @@ export default function App() {
             <div className="flex justify-between">
               <span className="text-slate-600">Compras efectivo (−):</span>
               <span className="font-bold text-red-700">
-                -${Number(resumenEfectivo.salidasComprasEfectivo || 0).toFixed(2)}
+                -$
+                {Number(resumenEfectivo.salidasComprasEfectivo || 0).toFixed(2)}
               </span>
             </div>
             <div className="flex justify-between">
@@ -2284,9 +2371,14 @@ export default function App() {
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-600">Anticipos / excedentes (−):</span>
+              <span className="text-slate-600">
+                Anticipos / excedentes (−):
+              </span>
               <span className="font-bold text-red-700">
-                -${Number(resumenEfectivo.salidasAnticiposExcedentes || 0).toFixed(2)}
+                -$
+                {Number(
+                  resumenEfectivo.salidasAnticiposExcedentes || 0
+                ).toFixed(2)}
               </span>
             </div>
             <div className="flex justify-between pt-2 border-t border-slate-200 text-sm">
@@ -2299,139 +2391,139 @@ export default function App() {
             </div>
           </div>
 
-										<form
-											onSubmit={handleRegistrarRetiroPDV}
-											className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-2.5"
-										>
-											<h2 className="text-xs font-bold text-slate-600 uppercase">
-													Registrar Salida de Efectivo desde PDV
-											</h2>
-											<div className="grid grid-cols-2 gap-2">
-													<div>
-															<label className="text-xs font-semibold text-slate-600">
-																	Monto ($)
-															</label>
-															<input
-																	type="number"
-																	step="0.5"
-																	placeholder="0.00"
-																	value={pdvMonto}
-																	onChange={(e) => setPdvMonto(e.target.value)}
-																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg font-bold"
-															/>
-													</div>
-													<div>
-															<label className="text-xs font-semibold text-slate-600">
-																	Fecha
-															</label>
-															<input
-																	type="date"
-																	max={hoyISO}
-																	value={pdvFecha}
-																	onChange={(e) => setPdvFecha(e.target.value)}
-																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
-															/>
-													</div>
-											</div>
-											<div>
-													<label className="text-xs font-semibold text-slate-600">
-															Referencia / Folio / Sesión PDV
-													</label>
-													<input
-															type="text"
-															placeholder="Ej. PDV-SAL-014 o Sesión #8"
-															value={pdvReferencia}
-															onChange={(e) => setPdvReferencia(e.target.value)}
-															className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
-													/>
-											</div>
-											<div>
-													<label className="text-xs font-semibold text-slate-600">
-															Motivo / Observación
-													</label>
-													<input
-															type="text"
-															placeholder="Ej. Efectivo retirado del PDV para compra de aguacate"
-															value={pdvMotivo}
-															onChange={(e) => setPdvMotivo(e.target.value)}
-															className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
-													/>
-											</div>
-											<button
-													type="submit"
-													className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-sm shadow"
-											>
-													+ Ingresar Efectivo desde PDV
-											</button>
-									</form>
+          <form
+            onSubmit={handleRegistrarRetiroPDV}
+            className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-2.5"
+          >
+            <h2 className="text-xs font-bold text-slate-600 uppercase">
+              Registrar Salida de Efectivo desde PDV
+            </h2>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-xs font-semibold text-slate-600">
+                  Monto ($)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  placeholder="0.00"
+                  value={pdvMonto}
+                  onChange={(e) => setPdvMonto(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg font-bold"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-600">
+                  Fecha
+                </label>
+                <input
+                  type="date"
+                  max={hoyISO}
+                  value={pdvFecha}
+                  onChange={(e) => setPdvFecha(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-600">
+                Referencia / Folio / Sesión PDV
+              </label>
+              <input
+                type="text"
+                placeholder="Ej. PDV-SAL-014 o Sesión #8"
+                value={pdvReferencia}
+                onChange={(e) => setPdvReferencia(e.target.value)}
+                className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-600">
+                Motivo / Observación
+              </label>
+              <input
+                type="text"
+                placeholder="Ej. Efectivo retirado del PDV para compra de aguacate"
+                value={pdvMotivo}
+                onChange={(e) => setPdvMotivo(e.target.value)}
+                className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <button
+              type="submit"
+              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-sm shadow"
+            >
+              + Ingresar Efectivo desde PDV
+            </button>
+          </form>
 
-									{usuarioActual?.rol === "admin" && (
-											<form
-													onSubmit={handleRegistrarRecepcionCajaGeneral}
-													className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-2.5"
-											>
-													<h2 className="text-xs font-bold text-slate-600 uppercase">
-															Recibir de Caja General del Negocio (Admin)
-													</h2>
-													<div className="grid grid-cols-2 gap-2">
-															<div>
-																	<label className="text-xs font-semibold text-slate-600">
-																			Monto ($)
-																	</label>
-																	<input
-																			type="number"
-																			step="0.5"
-																			placeholder="0.00"
-																			value={cajaGenMonto}
-																			onChange={(e) => setCajaGenMonto(e.target.value)}
-																			className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg font-bold"
-																	/>
-															</div>
-															<div>
-																	<label className="text-xs font-semibold text-slate-600">
-																			Fecha
-																	</label>
-																	<input
-																			type="date"
-																			max={hoyISO}
-																			value={cajaGenFecha}
-																			onChange={(e) => setCajaGenFecha(e.target.value)}
-																			className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
-																	/>
-															</div>
-													</div>
-													<div>
-															<label className="text-xs font-semibold text-slate-600">
-																	Referencia / Recibo Caja General
-															</label>
-															<input
-																	type="text"
-																	placeholder="Ej. CG-2026-102"
-																	value={cajaGenReferencia}
-																	onChange={(e) => setCajaGenReferencia(e.target.value)}
-																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
-															/>
-													</div>
-													<div>
-															<label className="text-xs font-semibold text-slate-600">
-																	Motivo / Destino de reparto
-															</label>
-															<input
-																	type="text"
-																	placeholder="Ej. Fondeo para reparto a compradores por QR"
-																	value={cajaGenMotivo}
-																	onChange={(e) => setCajaGenMotivo(e.target.value)}
-																	className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
-															/>
-													</div>
-													<button
-															type="submit"
-															className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-2.5 rounded-xl text-sm shadow"
-													>
-															+ Recibir de Caja General
-													</button>
-										</form>
-								)}
+          {usuarioActual?.rol === "admin" && (
+            <form
+              onSubmit={handleRegistrarRecepcionCajaGeneral}
+              className="bg-white p-3 rounded-xl shadow-sm border border-slate-200 space-y-2.5"
+            >
+              <h2 className="text-xs font-bold text-slate-600 uppercase">
+                Recibir de Caja General del Negocio (Admin)
+              </h2>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-xs font-semibold text-slate-600">
+                    Monto ($)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    placeholder="0.00"
+                    value={cajaGenMonto}
+                    onChange={(e) => setCajaGenMonto(e.target.value)}
+                    className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-600">
+                    Fecha
+                  </label>
+                  <input
+                    type="date"
+                    max={hoyISO}
+                    value={cajaGenFecha}
+                    onChange={(e) => setCajaGenFecha(e.target.value)}
+                    className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-600">
+                  Referencia / Recibo Caja General
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej. CG-2026-102"
+                  value={cajaGenReferencia}
+                  onChange={(e) => setCajaGenReferencia(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-600">
+                  Motivo / Destino de reparto
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej. Fondeo para reparto a compradores por QR"
+                  value={cajaGenMotivo}
+                  onChange={(e) => setCajaGenMotivo(e.target.value)}
+                  className="w-full mt-1 p-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-2.5 rounded-xl text-sm shadow"
+              >
+                + Recibir de Caja General
+              </button>
+            </form>
+          )}
 
           <form
             onSubmit={handleGenerarTraspasoQR}
@@ -2501,7 +2593,8 @@ export default function App() {
                   className="w-48 h-48 border border-slate-200 rounded-xl"
                 />
                 <p className="text-[11px] text-slate-500 text-center">
-                  Muestra este QR al receptor para que registre el ingreso exacto.
+                  Muestra este QR al receptor para que registre el ingreso
+                  exacto.
                 </p>
                 <textarea
                   readOnly
@@ -2568,13 +2661,13 @@ export default function App() {
             </h3>
             {movimientosCaja.map((m) => {
               const esSuma =
-															m.tipo === "TRASPASO_RECIBIDO" ||
-															m.tipo === "FONDO_INICIAL" ||
-															m.tipo === "VENTA_EFECTIVO" ||
-															m.tipo === "DEVOLUCION_EXCEDENTE_EFECTIVO" ||
-															m.tipo === "ABONO_EFECTIVO" ||
-															m.tipo === "RETIRO_PDV" ||
-															m.tipo === "RECEPCION_CAJA_GENERAL";
+                m.tipo === "TRASPASO_RECIBIDO" ||
+                m.tipo === "FONDO_INICIAL" ||
+                m.tipo === "VENTA_EFECTIVO" ||
+                m.tipo === "DEVOLUCION_EXCEDENTE_EFECTIVO" ||
+                m.tipo === "ABONO_EFECTIVO" ||
+                m.tipo === "RETIRO_PDV" ||
+                m.tipo === "RECEPCION_CAJA_GENERAL";
               return (
                 <div
                   key={m.id}
@@ -2583,13 +2676,17 @@ export default function App() {
                   <div>
                     <div className="font-bold text-slate-800">{m.concepto}</div>
                     <div className="text-[11px] text-slate-500">
-																						{m.fecha} • {m.tipo}
-																						{m.referencia_externa ? ` • Ref: ${m.referencia_externa}` : ""}
-																						{m.traspaso_id ? ` • ${m.traspaso_id}` : ""}
-																				</div>
-																				{m.motivo && m.motivo !== m.concepto && (
-																						<div className="text-[11px] text-slate-600">{m.motivo}</div>
-																				)}
+                      {m.fecha} • {m.tipo}
+                      {m.referencia_externa
+                        ? ` • Ref: ${m.referencia_externa}`
+                        : ""}
+                      {m.traspaso_id ? ` • ${m.traspaso_id}` : ""}
+                    </div>
+                    {m.motivo && m.motivo !== m.concepto && (
+                      <div className="text-[11px] text-slate-600">
+                        {m.motivo}
+                      </div>
+                    )}
                   </div>
                   <div
                     className={`font-extrabold ${
@@ -2659,7 +2756,8 @@ export default function App() {
                   .filter((p) => p.id !== "PROV-GENERICO")
                   .map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.nombre} (Favor: ${Number(p.saldo_a_favor || 0).toFixed(2)})
+                      {p.nombre} (Favor: $
+                      {Number(p.saldo_a_favor || 0).toFixed(2)})
                     </option>
                   ))}
               </select>
@@ -2748,7 +2846,8 @@ export default function App() {
               Registrar Devolución de Saldo a Favor (Recibida)
             </h2>
             <p className="text-[11px] text-slate-500">
-              Si el proveedor devuelve en efectivo, se acredita a tu caja. Si devuelve de más, la diferencia queda en &quot;Por reembolsar&quot;.
+              Si el proveedor devuelve en efectivo, se acredita a tu caja. Si
+              devuelve de más, la diferencia queda en &quot;Por reembolsar&quot;.
             </p>
 
             <div>
@@ -2870,7 +2969,8 @@ export default function App() {
               Reembolsar Sobrante al Proveedor
             </h2>
             <p className="text-[11px] text-slate-500">
-              Usa esta opción cuando un proveedor devolvió dinero de más y necesitas regresarle la diferencia.
+              Usa esta opción cuando un proveedor devolvió dinero de más y
+              necesitas regresarle la diferencia.
             </p>
 
             <div>
@@ -3059,7 +3159,9 @@ export default function App() {
                     Admin: Limpieza de Registros Sincronizados
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    Elimina de este dispositivo solo registros cerrados y ya sincronizados (synced = true) anteriores a la fecha de corte.
+                    Elimina de este dispositivo solo registros cerrados y ya
+                    sincronizados (synced = true) anteriores a la fecha de
+                    corte.
                   </p>
 
                   <div>
@@ -3145,7 +3247,8 @@ export default function App() {
           {movimientosProveedor.length > 0 && (
             <div className="space-y-2 pt-1">
               <h3 className="text-xs font-bold text-slate-500 uppercase">
-                Historial de Anticipos / Excedentes ({movimientosProveedor.length})
+                Historial de Anticipos / Excedentes (
+                {movimientosProveedor.length})
               </h3>
               {movimientosProveedor.slice(0, 15).map((mp) => (
                 <div
@@ -3325,6 +3428,11 @@ export default function App() {
               </div>
             ) : (
               comprasVisibles.map((c) => {
+                const perm = permisosCancelacionMapa[c.id] || {
+                  permitido: false,
+                  motivoBloqueo: "",
+                  fueraVentana: false
+                };
                 const totalAbs = Math.abs(Number(c.total) || 0);
                 const pagadoActual =
                   c.monto_pagado !== undefined
@@ -3372,34 +3480,34 @@ export default function App() {
                         )}
                       </div>
                       <div className="text-right space-y-1">
-																							<div className="font-bold text-slate-900">
-																									${Number(c.total || 0).toFixed(2)}
-																							</div>
-																							<div className="flex flex-col items-end gap-1">
-																									<span
-																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-																													c.cancelado
-																															? "bg-red-100 text-red-700"
-																															: c.estado_pago === "PAGADA"
-																															? "bg-emerald-100 text-emerald-800"
-																															: c.estado_pago === "PARCIAL"
-																															? "bg-blue-100 text-blue-800"
-																															: "bg-amber-100 text-amber-800"
-																											}`}
-																									>
-																											{c.cancelado ? "CANCELADA" : c.estado_pago}
-																									</span>
-																									<span
-																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-																													c.synced
-																															? "bg-emerald-50 text-emerald-700 border-emerald-200"
-																															: "bg-slate-100 text-amber-800 border-amber-300"
-																											}`}
-																									>
-																											{c.synced ? "-Sync OK" : "-Pendiente sync"}
-																									</span>
-																							</div>
-																					</div>
+                        <div className="font-bold text-slate-900">
+                          ${Number(c.total || 0).toFixed(2)}
+                        </div>
+                        <div className="flex flex-col items-end gap-1">
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                              c.cancelado
+                                ? "bg-red-100 text-red-700"
+                                : c.estado_pago === "PAGADA"
+                                ? "bg-emerald-100 text-emerald-800"
+                                : c.estado_pago === "PARCIAL"
+                                ? "bg-blue-100 text-blue-800"
+                                : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {c.cancelado ? "CANCELADA" : c.estado_pago}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                              c.synced
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : "bg-slate-100 text-amber-800 border-amber-300"
+                            }`}
+                          >
+                            {c.synced ? "-Sync OK" : "-Pendiente sync"}
+                          </span>
+                        </div>
+                      </div>
                     </div>
 
                     {abonosDoc.length > 0 && (
@@ -3411,7 +3519,9 @@ export default function App() {
                           <div key={a.id} className="flex justify-between">
                             <span>
                               {a.fecha_pago} • {a.metodo_pago}
-                              {a.referencia_pago ? ` (${a.referencia_pago})` : ""}
+                              {a.referencia_pago
+                                ? ` (${a.referencia_pago})`
+                                : ""}
                             </span>
                             <span className="font-bold text-emerald-700">
                               ${Number(a.monto || 0).toFixed(2)}
@@ -3451,25 +3561,6 @@ export default function App() {
                           )}
                         </>
                       )}
-
-																							{c.cancelado || c.estado_pago === "CANCELADA" ? (
-																									<div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
-																											<b>Cancelada:</b>{" "}
-																											{c.razon_cancelacion || "Sin razón especificada"}
-																											{c.fecha_cancelacion ? ` (${c.fecha_cancelacion})` : ""}
-																									</div>
-																							) : (
-																									<button
-																											type="button"
-																											onClick={() => {
-																													setItemParaCancelar({ tipo: "compra", item: c });
-																													setRazonCancelacion("");
-																											}}
-																											className="text-[11px] text-rose-600 hover:underline font-semibold"
-																									>
-																											Cancelar
-																									</button>
-																							)}
 
                       {c.es_retroactivo && (
                         <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
@@ -3520,6 +3611,38 @@ export default function App() {
                           {c.folio_factura ? `#${c.folio_factura}` : ""}
                         </span>
                       )}
+
+                      {c.cancelado || c.estado_pago === "CANCELADA" ? (
+                        <div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
+                          <b>Cancelada:</b>{" "}
+                          {c.razon_cancelacion || "Sin razón especificada"}
+                          {c.fecha_cancelacion
+                            ? ` (${c.fecha_cancelacion})`
+                            : ""}
+                          {c.cancelado_por ? ` • Por: ${c.cancelado_por}` : ""}
+                        </div>
+                      ) : perm.permitido ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setItemParaCancelar({
+                              tipo: "compra",
+                              item: c,
+                              fueraVentana: perm.fueraVentana
+                            });
+                            setRazonCancelacion("");
+                          }}
+                          className="text-[11px] text-rose-600 hover:underline font-semibold"
+                        >
+                          {perm.fueraVentana
+                            ? "Cancelar (fuera de ventana)"
+                            : "Cancelar"}
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-slate-400 italic">
+                          {perm.motivoBloqueo}
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
@@ -3537,6 +3660,11 @@ export default function App() {
               </div>
             ) : (
               gastosVisibles.map((g) => {
+                const perm = permisosCancelacionMapa[g.id] || {
+                  permitido: false,
+                  motivoBloqueo: "",
+                  fueraVentana: false
+                };
                 const renglones = detallesGastosMapa[g.id] || [];
                 const montoAbs = Math.abs(Number(g.monto) || 0);
                 const pagadoGasto =
@@ -3583,34 +3711,36 @@ export default function App() {
                         )}
                       </div>
                       <div className="text-right space-y-1">
-																							<div className="font-bold text-slate-900">
-																									${Number(g.monto || 0).toFixed(2)}
-																							</div>
-																							<div className="flex flex-col items-end gap-1">
-																									<span
-																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-																													g.cancelado
-																															? "bg-red-100 text-red-700"
-																															: g.estado_pago === "PAGADA"
-																															? "bg-emerald-100 text-emerald-800"
-																															: g.estado_pago === "PARCIAL"
-																															? "bg-blue-100 text-blue-800"
-																															: "bg-amber-100 text-amber-800"
-																											}`}
-																									>
-																											{g.cancelado ? "CANCELADA" : g.estado_pago || "PAGADA"}
-																									</span>
-																									<span
-																											className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-																													g.synced
-																															? "bg-emerald-50 text-emerald-700 border-emerald-200"
-																															: "bg-slate-100 text-amber-800 border-amber-300"
-																											}`}
-																									>
-																											{g.synced ? "-Sync OK" : "-Pendiente sync"}
-																									</span>
-																							</div>
-																					</div>
+                        <div className="font-bold text-slate-900">
+                          ${Number(g.monto || 0).toFixed(2)}
+                        </div>
+                        <div className="flex flex-col items-end gap-1">
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                              g.cancelado
+                                ? "bg-red-100 text-red-700"
+                                : g.estado_pago === "PAGADA"
+                                ? "bg-emerald-100 text-emerald-800"
+                                : g.estado_pago === "PARCIAL"
+                                ? "bg-blue-100 text-blue-800"
+                                : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {g.cancelado
+                              ? "CANCELADA"
+                              : g.estado_pago || "PAGADA"}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                              g.synced
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : "bg-slate-100 text-amber-800 border-amber-300"
+                            }`}
+                          >
+                            {g.synced ? "-Sync OK" : "-Pendiente sync"}
+                          </span>
+                        </div>
+                      </div>
                     </div>
 
                     {renglones.length > 0 && (
@@ -3638,7 +3768,9 @@ export default function App() {
                           <div key={a.id} className="flex justify-between">
                             <span>
                               {a.fecha_pago} • {a.metodo_pago}
-                              {a.referencia_pago ? ` (${a.referencia_pago})` : ""}
+                              {a.referencia_pago
+                                ? ` (${a.referencia_pago})`
+                                : ""}
                             </span>
                             <span className="font-bold text-emerald-700">
                               ${Number(a.monto || 0).toFixed(2)}
@@ -3665,25 +3797,6 @@ export default function App() {
                           + Abonar parcial
                         </button>
                       )}
-
-																							{g.cancelado || g.estado_pago === "CANCELADA" ? (
-																									<div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
-																											<b>Cancelada:</b>{" "}
-																											{g.razon_cancelacion || "Sin razón especificada"}
-																											{g.fecha_cancelacion ? ` (${g.fecha_cancelacion})` : ""}
-																									</div>
-																							) : (
-																									<button
-																											type="button"
-																											onClick={() => {
-																													setItemParaCancelar({ tipo: "gasto", item: g });
-																													setRazonCancelacion("");
-																											}}
-																											className="text-[11px] text-rose-600 hover:underline font-semibold"
-																									>
-																											Cancelar
-																									</button>
-																							)}
 
                       {g.es_retroactivo && (
                         <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
@@ -3730,6 +3843,38 @@ export default function App() {
                           {g.folio_factura ? `#${g.folio_factura}` : ""}
                         </span>
                       )}
+
+                      {g.cancelado || g.estado_pago === "CANCELADA" ? (
+                        <div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
+                          <b>Cancelada:</b>{" "}
+                          {g.razon_cancelacion || "Sin razón especificada"}
+                          {g.fecha_cancelacion
+                            ? ` (${g.fecha_cancelacion})`
+                            : ""}
+                          {g.cancelado_por ? ` • Por: ${g.cancelado_por}` : ""}
+                        </div>
+                      ) : perm.permitido ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setItemParaCancelar({
+                              tipo: "gasto",
+                              item: g,
+                              fueraVentana: perm.fueraVentana
+                            });
+                            setRazonCancelacion("");
+                          }}
+                          className="text-[11px] text-rose-600 hover:underline font-semibold"
+                        >
+                          {perm.fueraVentana
+                            ? "Cancelar (fuera de ventana)"
+                            : "Cancelar"}
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-slate-400 italic">
+                          {perm.motivoBloqueo}
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
@@ -3739,143 +3884,160 @@ export default function App() {
         </div>
       )}
 
-						{tab === "reportes" && (() => {
-								const comprasActivas = historialCompras.filter(
-										(c) => !c.cancelado && c.estado_pago !== "CANCELADA"
-								);
-								const gastosActivos = historialGastos.filter(
-										(g) => !g.cancelado && g.estado_pago !== "CANCELADA"
-								);
+      {tab === "reportes" &&
+        (() => {
+          const comprasActivas = historialCompras.filter(
+            (c) => !c.cancelado && c.estado_pago !== "CANCELADA"
+          );
+          const gastosActivos = historialGastos.filter(
+            (g) => !g.cancelado && g.estado_pago !== "CANCELADA"
+          );
 
-								const totalCompras = comprasActivas.reduce(
-										(acc, c) => acc + Math.abs(Number(c.total) || 0),
-										0
-								);
-								const totalGastos = gastosActivos.reduce(
-										(acc, g) => acc + Math.abs(Number(g.monto) || 0),
-										0
-								);
+          const totalCompras = comprasActivas.reduce(
+            (acc, c) => acc + Math.abs(Number(c.total) || 0),
+            0
+          );
+          const totalGastos = gastosActivos.reduce(
+            (acc, g) => acc + Math.abs(Number(g.monto) || 0),
+            0
+          );
 
-								const totalPdv = movimientosCaja
-										.filter((m) => m.tipo === "RETIRO_PDV")
-										.reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+          const totalPdv = movimientosCaja
+            .filter((m) => m.tipo === "RETIRO_PDV")
+            .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
 
-								const totalCajaGeneral = movimientosCaja
-										.filter((m) => m.tipo === "RECEPCION_CAJA_GENERAL")
-										.reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+          const totalCajaGeneral = movimientosCaja
+            .filter((m) => m.tipo === "RECEPCION_CAJA_GENERAL")
+            .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
 
-								const totalTraspasosEnviados = movimientosCaja
-										.filter((m) => m.tipo === "TRASPASO_ENVIADO")
-										.reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+          const totalTraspasosEnviados = movimientosCaja
+            .filter((m) => m.tipo === "TRASPASO_ENVIADO")
+            .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
 
-								const movimientosReferenciados = movimientosCaja.filter(
-										(m) =>
-												m.tipo === "RETIRO_PDV" ||
-												m.tipo === "RECEPCION_CAJA_GENERAL" ||
-												m.referencia_externa ||
-												m.traspaso_id
-								);
+          const movimientosReferenciados = movimientosCaja.filter(
+            (m) =>
+              m.tipo === "RETIRO_PDV" ||
+              m.tipo === "RECEPCION_CAJA_GENERAL" ||
+              m.referencia_externa ||
+              m.traspaso_id
+          );
 
-								return (
-										<div className="p-4 space-y-4">
-												<div className="grid grid-cols-2 gap-2.5 text-xs">
-														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
-																<div className="text-[10px] font-bold text-slate-500 uppercase">
-																		Ingresos desde PDV
-																</div>
-																<div className="text-base font-extrabold text-emerald-700 mt-0.5">
-																		${totalPdv.toFixed(2)}
-																</div>
-														</div>
+          return (
+            <div className="p-4 space-y-4">
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">
+                    Ingresos desde PDV
+                  </div>
+                  <div className="text-base font-extrabold text-emerald-700 mt-0.5">
+                    ${totalPdv.toFixed(2)}
+                  </div>
+                </div>
 
-														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
-																<div className="text-[10px] font-bold text-slate-500 uppercase">
-																		Caja General recibida
-																</div>
-																<div className="text-base font-extrabold text-slate-900 mt-0.5">
-																		${totalCajaGeneral.toFixed(2)}
-																</div>
-														</div>
+                <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">
+                    Caja General recibida
+                  </div>
+                  <div className="text-base font-extrabold text-slate-900 mt-0.5">
+                    ${totalCajaGeneral.toFixed(2)}
+                  </div>
+                </div>
 
-														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
-																<div className="text-[10px] font-bold text-slate-500 uppercase">
-																		Compras activas
-																</div>
-																<div className="text-base font-extrabold text-blue-700 mt-0.5">
-																		${totalCompras.toFixed(2)}
-																</div>
-														</div>
+                <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">
+                    Compras activas
+                  </div>
+                  <div className="text-base font-extrabold text-blue-700 mt-0.5">
+                    ${totalCompras.toFixed(2)}
+                  </div>
+                </div>
 
-														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
-																<div className="text-[10px] font-bold text-slate-500 uppercase">
-																		Gastos caja chica
-																</div>
-																<div className="text-base font-extrabold text-rose-700 mt-0.5">
-																		${totalGastos.toFixed(2)}
-																</div>
-														</div>
-												</div>
+                <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">
+                    Gastos caja chica
+                  </div>
+                  <div className="text-base font-extrabold text-rose-700 mt-0.5">
+                    ${totalGastos.toFixed(2)}
+                  </div>
+                </div>
+              </div>
 
-												<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-1.5 text-xs">
-														<h2 className="text-xs font-bold text-slate-600 uppercase">
-																Amarres de Efectivo y Traspasos QR
-														</h2>
-														<div className="flex justify-between">
-																<span className="text-slate-600">Efectivo disponible actual:</span>
-																<span className="font-extrabold text-emerald-800">
-																		${Number(resumenEfectivo.disponible || 0).toFixed(2)}
-																</span>
-														</div>
-														<div className="flex justify-between">
-																<span className="text-slate-600">Traspasos enviados (QR):</span>
-																<span className="font-bold text-amber-700">
-																		${totalTraspasosEnviados.toFixed(2)}
-																</span>
-														</div>
-														<div className="flex justify-between">
-																<span className="text-slate-600">Traspasos recibidos (QR):</span>
-																<span className="font-bold text-emerald-700">
-																		${Number(resumenEfectivo.traspasosRecibidos || 0).toFixed(2)}
-																</span>
-														</div>
-												</div>
+              <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-1.5 text-xs">
+                <h2 className="text-xs font-bold text-slate-600 uppercase">
+                  Amarres de Efectivo y Traspasos QR
+                </h2>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">
+                    Efectivo disponible actual:
+                  </span>
+                  <span className="font-extrabold text-emerald-800">
+                    ${Number(resumenEfectivo.disponible || 0).toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">
+                    Traspasos enviados (QR):
+                  </span>
+                  <span className="font-bold text-amber-700">
+                    ${totalTraspasosEnviados.toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">
+                    Traspasos recibidos (QR):
+                  </span>
+                  <span className="font-bold text-emerald-700">
+                    $
+                    {Number(resumenEfectivo.traspasosRecibidos || 0).toFixed(2)}
+                  </span>
+                </div>
+              </div>
 
-												<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-2">
-														<h2 className="text-xs font-bold text-slate-600 uppercase">
-																Bitácora de Referencias (PDV / Caja General / QR)
-														</h2>
-														{movimientosReferenciados.length === 0 ? (
-																<p className="text-xs text-slate-400">
-																		Sin movimientos con referencia o traspaso en el alcance actual.
-																</p>
-														) : (
-																<div className="divide-y divide-slate-100 text-xs">
-																		{movimientosReferenciados.map((m) => (
-																				<div key={m.id} className="py-2 flex justify-between items-start gap-2">
-																						<div>
-																								<div className="font-bold text-slate-800">
-																										{m.tipo} {m.origen_tipo ? `(${m.origen_tipo})` : ""}
-																								</div>
-																								<div className="text-[11px] text-slate-500">
-																										{m.fecha} • {m.usuario_nombre || m.usuario_id}
-																										{m.referencia_externa ? ` • Ref: ${m.referencia_externa}` : ""}
-																										{m.traspaso_id ? ` • ${m.traspaso_id}` : ""}
-																								</div>
-																								{m.motivo && (
-																										<div className="text-[11px] text-slate-600">{m.motivo}</div>
-																								)}
-																						</div>
-																						<div className="font-extrabold text-slate-900 whitespace-nowrap">
-																								${Number(m.monto || 0).toFixed(2)}
-																						</div>
-																				</div>
-																		))}
-																</div>
-														)}
-												</div>
-										</div>
-								);
-						})()}
+              <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-2">
+                <h2 className="text-xs font-bold text-slate-600 uppercase">
+                  Bitácora de Referencias (PDV / Caja General / QR)
+                </h2>
+                {movimientosReferenciados.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Sin movimientos con referencia o traspaso en el alcance
+                    actual.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100 text-xs">
+                    {movimientosReferenciados.map((m) => (
+                      <div
+                        key={m.id}
+                        className="py-2 flex justify-between items-start gap-2"
+                      >
+                        <div>
+                          <div className="font-bold text-slate-800">
+                            {m.tipo}{" "}
+                            {m.origen_tipo ? `(${m.origen_tipo})` : ""}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {m.fecha} • {m.usuario_nombre || m.usuario_id}
+                            {m.referencia_externa
+                              ? ` • Ref: ${m.referencia_externa}`
+                              : ""}
+                            {m.traspaso_id ? ` • ${m.traspaso_id}` : ""}
+                          </div>
+                          {m.motivo && (
+                            <div className="text-[11px] text-slate-600">
+                              {m.motivo}
+                            </div>
+                          )}
+                        </div>
+                        <div className="font-extrabold text-slate-900 whitespace-nowrap">
+                          ${Number(m.monto || 0).toFixed(2)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
       {ultimaCompra && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
@@ -3916,8 +4078,8 @@ export default function App() {
           </div>
         </div>
       )}
-						
-						{itemParaCancelar && (
+
+      {itemParaCancelar && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
           <form
             onSubmit={handleConfirmarCancelacion}
@@ -3930,6 +4092,12 @@ export default function App() {
               El movimiento quedará registrado como <b>CANCELADA</b> con su
               razón. Después podrás crear uno nuevo si necesitas corregirlo.
             </p>
+            {itemParaCancelar.fueraVentana && (
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-300 p-2 rounded-lg font-semibold">
+                Movimiento anterior a ayer: requiere motivo detallado (mín. 15
+                caracteres) y quedará marcado para auditoría.
+              </p>
+            )}
             <div>
               <label className="text-xs font-semibold text-slate-700">
                 Razón de cancelación (obligatoria)
@@ -3964,7 +4132,6 @@ export default function App() {
           </form>
         </div>
       )}
-						
     </div>
   );
 }
