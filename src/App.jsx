@@ -133,7 +133,14 @@ export default function App() {
     salidasAnticiposExcedentes: 0,
     disponible: 0
   });
-  const [soloPendientesFactura, setSoloPendientesFactura] = useState(false);
+  const [paginaCompras, setPaginaCompras] = useState(1);
+		const [paginaGastos, setPaginaGastos] = useState(1);
+		const TAMANO_PAGINA_HISTORIAL = 15;
+		useEffect(() => {
+				setPaginaCompras(1);
+				setPaginaGastos(1);
+		}, [tab, filtroUsuarioHistorial, soloPendientesFactura, usuarioActual?.id]);
+		const [soloPendientesFactura, setSoloPendientesFactura] = useState(false);
   const [filtroUsuarioHistorial, setFiltroUsuarioHistorial] = useState("TODOS");
 
   // Estados Bloque B (Conceptos, Abonos parciales, Anticipos / Excedentes)
@@ -448,7 +455,7 @@ export default function App() {
         a.fecha_captura || a.updated_at || a.fecha || ""
       )
     );
-    setHistorialCompras(comprasUsuario.slice(0, 40));
+    setHistorialCompras(comprasUsuario.slice(0, 500));
 
     const todosGastos = db.gastos_caja_chica
       ? await db.gastos_caja_chica.toArray()
@@ -460,7 +467,7 @@ export default function App() {
         a.fecha_captura || a.updated_at || a.fecha || ""
       )
     );
-    setHistorialGastos(gastosUsuario.slice(0, 30));
+    setHistorialGastos(gastosUsuario.slice(0, 500));
 
     const todosDetallesGasto = db.detalle_gastos_caja_chica
       ? await db.detalle_gastos_caja_chica.toArray()
@@ -1552,7 +1559,9 @@ export default function App() {
   const puedeRevisarRetroactivos =
     usuarioActual?.rol === "admin" || usuarioActual?.rol === "supervisor";
 
-  const comprasVisibles = historialCompras.filter((c) => {
+  
+		
+		const comprasVisibles = historialCompras.filter((c) => {
     if (
       filtroUsuarioHistorial !== "TODOS" &&
       c.usuario_id !== filtroUsuarioHistorial
@@ -1577,6 +1586,26 @@ export default function App() {
     }
     return true;
   });
+		
+		const totalPaginasCompras = Math.max(
+				1,
+				Math.ceil(comprasVisibles.length / TAMANO_PAGINA_HISTORIAL)
+		);
+		const paginaComprasSegura = Math.min(paginaCompras, totalPaginasCompras);
+		const comprasPaginadas = comprasVisibles.slice(
+				(paginaComprasSegura - 1) * TAMANO_PAGINA_HISTORIAL,
+				paginaComprasSegura * TAMANO_PAGINA_HISTORIAL
+		);
+
+		const totalPaginasGastos = Math.max(
+				1,
+				Math.ceil(gastosVisibles.length / TAMANO_PAGINA_HISTORIAL)
+		);
+		const paginaGastosSegura = Math.min(paginaGastos, totalPaginasGastos);
+		const gastosPaginados = gastosVisibles.slice(
+				(paginaGastosSegura - 1) * TAMANO_PAGINA_HISTORIAL,
+				paginaGastosSegura * TAMANO_PAGINA_HISTORIAL
+		);
 
   const esCompraRetroactiva = Boolean(fechaOperacion && fechaOperacion < hoyISO);
   const esGastoRetroactivo = Boolean(gastoFecha && gastoFecha < hoyISO);
@@ -3421,466 +3450,492 @@ export default function App() {
             </div>
           </div>
 
-          <div className="space-y-2.5">
-            {comprasVisibles.length === 0 ? (
-              <div className="bg-white p-6 rounded-xl text-center text-slate-400 text-sm">
-                No hay compras para mostrar.
-              </div>
-            ) : (
-              comprasVisibles.map((c) => {
-                const perm = permisosCancelacionMapa[c.id] || {
-                  permitido: false,
-                  motivoBloqueo: "",
-                  fueraVentana: false
-                };
-                const totalAbs = Math.abs(Number(c.total) || 0);
-                const pagadoActual =
-                  c.monto_pagado !== undefined
-                    ? Number(c.monto_pagado)
-                    : c.estado_pago === "PAGADA"
-                    ? totalAbs
-                    : 0;
-                const saldoActual =
-                  c.saldo_pendiente !== undefined
-                    ? Number(c.saldo_pendiente)
-                    : c.cancelado || c.estado_pago === "PAGADA"
-                    ? 0
-                    : totalAbs;
-                const abonosDoc = pagosAbonos.filter(
-                  (a) =>
-                    a.referencia_id === c.id &&
-                    (a.tipo_referencia || "COMPRA") === "COMPRA"
-                );
-                const provDoc = proveedores.find(
-                  (p) => p.id === c.proveedor_id
-                );
-                const tieneSaldoFavor =
-                  provDoc && Number(provDoc.saldo_a_favor || 0) > 0;
+										<div className="bg-white rounded-xl border border-slate-300 divide-y-2 divide-slate-300 overflow-hidden shadow-sm">
+												{comprasPaginadas.length === 0 ? (
+														<div className="p-6 text-center text-slate-400 text-sm">
+																No hay compras para mostrar.
+														</div>
+												) : (
+														comprasPaginadas.map((c) => {
+																const perm = permisosCancelacionMapa[c.id] || {
+																		permitido: false,
+																		motivoBloqueo: "",
+																		fueraVentana: false
+																};
+																const totalAbs = Math.abs(Number(c.total) || 0);
+																const pagadoActual =
+																		c.monto_pagado !== undefined
+																				? Number(c.monto_pagado)
+																				: c.estado_pago === "PAGADA"
+																				? totalAbs
+																				: 0;
+																const saldoActual =
+																		c.saldo_pendiente !== undefined
+																				? Number(c.saldo_pendiente)
+																				: c.cancelado || c.estado_pago === "PAGADA"
+																				? 0
+																				: totalAbs;
+																const abonosDoc = pagosAbonos.filter(
+																		(a) =>
+																				a.referencia_id === c.id &&
+																				(a.tipo_referencia || "COMPRA") === "COMPRA"
+																);
+																const provDoc = proveedores.find((p) => p.id === c.proveedor_id);
+																const tieneSaldoFavor =
+																		provDoc && Number(provDoc.saldo_a_favor || 0) > 0;
 
-                return (
-                  <div
-                    key={c.id}
-                    className="bg-white p-3 rounded-xl border border-slate-200 space-y-2 text-sm"
-                  >
-                    <div className="flex justify-between items-start">
-                      <div>
-                        <div className="font-bold text-slate-800">
-                          {c.proveedor_nombre}
-                        </div>
-                        <div className="text-xs text-slate-500">
-                          {c.folio} • {c.fecha} • {c.metodo_pago}
-                        </div>
-                        {!c.cancelado && saldoActual > 0 && (
-                          <div className="text-[11px] text-slate-600 mt-0.5">
-                            Pagado: <b>${pagadoActual.toFixed(2)}</b> | Saldo:{" "}
-                            <b className="text-amber-700">
-                              ${saldoActual.toFixed(2)}
-                            </b>
-                          </div>
-                        )}
-                      </div>
-                      <div className="text-right space-y-1">
-                        <div className="font-bold text-slate-900">
-                          ${Number(c.total || 0).toFixed(2)}
-                        </div>
-                        <div className="flex flex-col items-end gap-1">
-                          <span
-                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                              c.cancelado
-                                ? "bg-red-100 text-red-700"
-                                : c.estado_pago === "PAGADA"
-                                ? "bg-emerald-100 text-emerald-800"
-                                : c.estado_pago === "PARCIAL"
-                                ? "bg-blue-100 text-blue-800"
-                                : "bg-amber-100 text-amber-800"
-                            }`}
-                          >
-                            {c.cancelado ? "CANCELADA" : c.estado_pago}
-                          </span>
-                          <span
-                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-                              c.synced
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                : "bg-slate-100 text-amber-800 border-amber-300"
-                            }`}
-                          >
-                            {c.synced ? "-Sync OK" : "-Pendiente sync"}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
+																return (
+																		<div
+																				key={c.id}
+																				className="p-3.5 space-y-2 text-sm hover:bg-slate-50/70"
+																		>
+																			<div className="flex justify-between items-start">
+																						<div>
+																								<div className="font-bold text-slate-800">
+																										{c.proveedor_nombre}
+																								</div>
+																								<div className="text-xs text-slate-500">
+																										{c.folio} • {c.fecha} • {c.metodo_pago}
+																								</div>
+																								{!c.cancelado && saldoActual > 0 && (
+																										<div className="text-[11px] text-slate-600 mt-0.5">
+																												Pagado: <b>${pagadoActual.toFixed(2)}</b> | Saldo:{" "}
+																												<b className="text-amber-700">
+																														${saldoActual.toFixed(2)}
+																												</b>
+																										</div>
+																								)}
+																						</div>
+																						<div className="text-right space-y-1">
+																								<div className="font-bold text-slate-900">
+																										${Number(c.total || 0).toFixed(2)}
+																								</div>
+																								<div className="flex flex-col items-end gap-1">
+																										<span
+																												className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+																														c.cancelado
+																																? "bg-red-100 text-red-700"
+																																: c.estado_pago === "PAGADA"
+																																? "bg-emerald-100 text-emerald-800"
+																																: c.estado_pago === "PARCIAL"
+																																? "bg-blue-100 text-blue-800"
+																																: "bg-amber-100 text-amber-800"
+																												}`}
+																										>
+																												{c.cancelado ? "CANCELADA" : c.estado_pago}
+																										</span>
+																										<span
+																												className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+																														c.synced
+																																? "bg-emerald-50 text-emerald-700 border-emerald-200"
+																																: "bg-slate-100 text-amber-800 border-amber-300"
+																												}`}
+																										>
+																												{c.synced ? "-Sync OK" : "-Pendiente sync"}
+																										</span>
+																								</div>
+																						</div>
+																				</div>
 
-                    {abonosDoc.length > 0 && (
-                      <div className="bg-slate-50 rounded-lg p-2 space-y-1 text-[11px] text-slate-600">
-                        <div className="font-bold text-slate-700">
-                          Abonos registrados ({abonosDoc.length}):
-                        </div>
-                        {abonosDoc.map((a) => (
-                          <div key={a.id} className="flex justify-between">
-                            <span>
-                              {a.fecha_pago} • {a.metodo_pago}
-                              {a.referencia_pago
-                                ? ` (${a.referencia_pago})`
-                                : ""}
-                            </span>
-                            <span className="font-bold text-emerald-700">
-                              ${Number(a.monto || 0).toFixed(2)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+																				{abonosDoc.length > 0 && (
+																						<div className="bg-slate-50 rounded-lg p-2 space-y-1 text-[11px] text-slate-600">
+																								<div className="font-bold text-slate-700">
+																										Abonos registrados ({abonosDoc.length}):
+																								</div>
+																								{abonosDoc.map((a) => (
+																										<div key={a.id} className="flex justify-between">
+																												<span>
+																														{a.fecha_pago} • {a.metodo_pago}
+																														{a.referencia_pago ? ` (${a.referencia_pago})` : ""}
+																												</span>
+																												<span className="font-bold text-emerald-700">
+																														${Number(a.monto || 0).toFixed(2)}
+																												</span>
+																										</div>
+																								))}
+																						</div>
+																				)}
 
-                    {renderAdjuntosGuardados(c.id)}
+																				{renderAdjuntosGuardados(c.id)}
 
-                    <div className="flex flex-wrap gap-1.5 items-center">
-                      {!c.cancelado && saldoActual > 0 && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAbonoTarget({ tipo: "COMPRA", item: c });
-                              setAbonoMonto(String(saldoActual));
-                              setAbonoFecha(hoyISO);
-                              setAbonoMetodo("EFECTIVO");
-                            }}
-                            className="text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg font-bold"
-                          >
-                            + Abonar parcial
-                          </button>
+																				<div className="flex flex-wrap gap-1.5 items-center border-t border-slate-100 pt-1.5">
+																						{!c.cancelado && saldoActual > 0 && (
+																								<>
+																										<button
+																												type="button"
+																												onClick={() => {
+																														setAbonoTarget({ tipo: "COMPRA", item: c });
+																														setAbonoMonto(String(saldoActual));
+																														setAbonoFecha(hoyISO);
+																														setAbonoMetodo("EFECTIVO");
+																												}}
+																												className="text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg font-bold"
+																										>
+																												+ Abonar parcial
+																										</button>
 
-                          {tieneSaldoFavor && (
-                            <button
-                              type="button"
-                              onClick={() => handleAplicarSaldo("COMPRA", c)}
-                              className="text-[11px] bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg font-bold"
-                            >
-                              Aplicar saldo a favor ($
-                              {Number(provDoc.saldo_a_favor).toFixed(2)})
-                            </button>
-                          )}
-                        </>
-                      )}
+																										{tieneSaldoFavor && (
+																												<button
+																														type="button"
+																														onClick={() => handleAplicarSaldo("COMPRA", c)}
+																														className="text-[11px] bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-lg font-bold"
+																												>
+																														Aplicar saldo a favor ($
+																														{Number(provDoc.saldo_a_favor).toFixed(2)})
+																												</button>
+																										)}
+																								</>
+																						)}
 
-                      {c.es_retroactivo && (
-                        <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
-                          Retroactiva: {c.motivo_retroactivo}
-                        </span>
-                      )}
+																						{c.es_retroactivo && (
+																								<span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
+																										Retroactiva: {c.motivo_retroactivo}
+																								</span>
+																						)}
 
-                      {c.estado_revision_admin ===
-                        "PENDIENTE_REVISION_ADMIN" && (
-                        <div className="flex flex-wrap items-center gap-1.5 w-full pt-0.5">
-                          <span className="text-[10px] bg-orange-100 text-orange-900 border border-orange-300 px-2 py-0.5 rounded font-bold">
-                            Pendiente revisión
-                          </span>
-                          {puedeRevisarRetroactivos && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleAprobarRetroactivo("compras", c.id)
-                              }
-                              className="text-[11px] bg-slate-800 hover:bg-slate-900 text-white px-2.5 py-1 rounded-lg font-bold"
-                            >
-                              Marcar revisado
-                            </button>
-                          )}
-                        </div>
-                      )}
+																						{c.estado_revision_admin === "PENDIENTE_REVISION_ADMIN" && (
+																								<div className="flex flex-wrap items-center gap-1.5 w-full pt-0.5">
+																										<span className="text-[10px] bg-orange-100 text-orange-900 border border-orange-300 px-2 py-0.5 rounded font-bold">
+																												Pendiente revisión
+																										</span>
+																										{puedeRevisarRetroactivos && (
+																												<button
+																														type="button"
+																														onClick={() => handleAprobarRetroactivo("compras", c.id)}
+																														className="text-[11px] bg-slate-800 hover:bg-slate-900 text-white px-2.5 py-1 rounded-lg font-bold"
+																												>
+																														Marcar revisado
+																												</button>
+																										)}
+																								</div>
+																						)}
 
-                      {c.es_retroactivo &&
-                        c.estado_revision_admin === "APROBADO" && (
-                          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
-                            Revisión admin: OK
-                          </span>
-                        )}
+																						{c.es_retroactivo && c.estado_revision_admin === "APROBADO" && (
+																								<span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
+																										Revisión admin: OK
+																								</span>
+																						)}
 
-                      {c.estado_factura === "PENDIENTE_FACTURA" && (
-                        <button
-                          type="button"
-                          onClick={() => handleMarcarFactura("compra", c.id)}
-                          className="text-[11px] bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-lg font-bold"
-                        >
-                          Pendiente Factura — Marcar recibida
-                        </button>
-                      )}
+																						{c.estado_factura === "PENDIENTE_FACTURA" && (
+																								<button
+																										type="button"
+																										onClick={() => handleMarcarFactura("compra", c.id)}
+																										className="text-[11px] bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-lg font-bold"
+																								>
+																										Pendiente Factura — Marcar recibida
+																								</button>
+																						)}
 
-                      {c.estado_factura === "FACTURADA" && (
-                        <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
-                          Facturada{" "}
-                          {c.folio_factura ? `#${c.folio_factura}` : ""}
-                        </span>
-                      )}
+																						{c.estado_factura === "FACTURADA" && (
+																								<span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
+																										Facturada {c.folio_factura ? `#${c.folio_factura}` : ""}
+																								</span>
+																						)}
 
-                      {c.cancelado || c.estado_pago === "CANCELADA" ? (
-                        <div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
-                          <b>Cancelada:</b>{" "}
-                          {c.razon_cancelacion || "Sin razón especificada"}
-                          {c.fecha_cancelacion
-                            ? ` (${c.fecha_cancelacion})`
-                            : ""}
-                          {c.cancelado_por ? ` • Por: ${c.cancelado_por}` : ""}
-                        </div>
-                      ) : perm.permitido ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setItemParaCancelar({
-                              tipo: "compra",
-                              item: c,
-                              fueraVentana: perm.fueraVentana
-                            });
-                            setRazonCancelacion("");
-                          }}
-                          className="text-[11px] text-rose-600 hover:underline font-semibold"
-                        >
-                          {perm.fueraVentana
-                            ? "Cancelar (fuera de ventana)"
-                            : "Cancelar"}
-                        </button>
-                      ) : (
-                        <span className="text-[10px] text-slate-400 italic">
-                          {perm.motivoBloqueo}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
+																						{c.cancelado || c.estado_pago === "CANCELADA" ? (
+																								<div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
+																										<b>Cancelada:</b> {c.razon_cancelacion || "Sin razón especificada"}
+																										{c.fecha_cancelacion ? ` (${c.fecha_cancelacion})` : ""}
+																										{c.cancelado_por ? ` • Por: ${c.cancelado_por}` : ""}
+																								</div>
+																						) : perm.permitido ? (
+																								<button
+																										type="button"
+																										onClick={() => {
+																												setItemParaCancelar({
+																														tipo: "compra",
+																														item: c,
+																														fueraVentana: perm.fueraVentana
+																												});
+																												setRazonCancelacion("");
+																										}}
+																										className="text-[11px] text-rose-600 hover:underline font-semibold"
+																								>
+																										{perm.fueraVentana ? "Cancelar (fuera de ventana)" : "Cancelar"}
+																								</button>
+																						) : (
+																								<span className="text-[10px] text-slate-400 italic">
+																										{perm.motivoBloqueo}
+																								</span>
+																						)}
+																				</div>
+																			
+																		</div>
+																);
+														})
+												)}
+										</div>
+
+										{comprasVisibles.length > 0 && (
+												<div className="flex items-center justify-between pt-2 text-xs text-slate-600">
+														<span>
+																Página {paginaComprasSegura} de {totalPaginasCompras} ({comprasVisibles.length})
+														</span>
+														<div className="flex gap-2">
+																<button
+																		type="button"
+																		disabled={paginaComprasSegura <= 1}
+																		onClick={() => setPaginaCompras((p) => Math.max(1, p - 1))}
+																		className="px-3 py-1 rounded-lg border border-slate-300 bg-white font-semibold disabled:opacity-40"
+																>
+																		Anterior
+																</button>
+																<button
+																		type="button"
+																		disabled={paginaComprasSegura >= totalPaginasCompras}
+																		onClick={() =>
+																				setPaginaCompras((p) => Math.min(totalPaginasCompras, p + 1))
+																		}
+																		className="px-3 py-1 rounded-lg border border-slate-300 bg-white font-semibold disabled:opacity-40"
+																>
+																		Siguiente
+																</button>
+														</div>
+												</div>
+										)}
 
           <div className="space-y-2.5 pt-2">
             <span className="text-xs font-bold text-slate-500 uppercase block">
               Gastos de Caja Chica
             </span>
-            {gastosVisibles.length === 0 ? (
-              <div className="bg-white p-4 rounded-xl text-center text-slate-400 text-xs">
-                No hay gastos para mostrar.
+												
+
+<div className="bg-white rounded-xl border border-slate-300 divide-y-2 divide-slate-300 overflow-hidden shadow-sm">
+  {gastosPaginados.length === 0 ? (
+    <div className="p-4 text-center text-slate-400 text-xs">
+      No hay gastos para mostrar.
+    </div>
+  ) : (
+    gastosPaginados.map((g) => {
+      const perm = permisosCancelacionMapa[g.id] || {
+        permitido: false,
+        motivoBloqueo: "",
+        fueraVentana: false
+      };
+      const renglones = detallesGastosMapa[g.id] || [];
+      const montoAbs = Math.abs(Number(g.monto) || 0);
+      const pagadoGasto =
+        g.monto_pagado !== undefined
+          ? Number(g.monto_pagado)
+          : g.estado_pago === "PAGADA"
+          ? montoAbs
+          : 0;
+      const saldoGasto =
+        g.saldo_pendiente !== undefined
+          ? Number(g.saldo_pendiente)
+          : g.cancelado || g.estado_pago === "PAGADA"
+          ? 0
+          : montoAbs;
+      const abonosGasto = pagosAbonos.filter(
+        (a) => a.referencia_id === g.id && a.tipo_referencia === "GASTO"
+      );
+
+      return (
+        <div
+          key={g.id}
+          className="p-3.5 space-y-2 text-sm hover:bg-slate-50/70"
+        >
+          <div className="flex justify-between items-start">
+            <div>
+              <div className="font-bold text-slate-800">{g.concepto}</div>
+              <div className="text-xs text-slate-500">
+                {g.folio} • {g.fecha} • {g.categoria} • {g.metodo_pago}
+                {g.cuenta_contable ? ` • Cta: ${g.cuenta_contable}` : ""}
               </div>
-            ) : (
-              gastosVisibles.map((g) => {
-                const perm = permisosCancelacionMapa[g.id] || {
-                  permitido: false,
-                  motivoBloqueo: "",
-                  fueraVentana: false
-                };
-                const renglones = detallesGastosMapa[g.id] || [];
-                const montoAbs = Math.abs(Number(g.monto) || 0);
-                const pagadoGasto =
-                  g.monto_pagado !== undefined
-                    ? Number(g.monto_pagado)
-                    : g.estado_pago === "PAGADA"
-                    ? montoAbs
-                    : 0;
-                const saldoGasto =
-                  g.saldo_pendiente !== undefined
-                    ? Number(g.saldo_pendiente)
-                    : g.cancelado || g.estado_pago === "PAGADA"
-                    ? 0
-                    : montoAbs;
-                const abonosGasto = pagosAbonos.filter(
-                  (a) =>
-                    a.referencia_id === g.id && a.tipo_referencia === "GASTO"
-                );
+              {!g.cancelado && saldoGasto > 0 && (
+                <div className="text-[11px] text-slate-600 mt-0.5">
+                  Pagado: <b>${pagadoGasto.toFixed(2)}</b> | Saldo:{" "}
+                  <b className="text-amber-700">${saldoGasto.toFixed(2)}</b>
+                </div>
+              )}
+            </div>
+            <div className="text-right space-y-1">
+              <div className="font-bold text-slate-900">
+                ${Number(g.monto || 0).toFixed(2)}
+              </div>
+              <div className="flex flex-col items-end gap-1">
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                    g.cancelado
+                      ? "bg-red-100 text-red-700"
+                      : g.estado_pago === "PAGADA"
+                      ? "bg-emerald-100 text-emerald-800"
+                      : g.estado_pago === "PARCIAL"
+                      ? "bg-blue-100 text-blue-800"
+                      : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  {g.cancelado ? "CANCELADA" : g.estado_pago || "PAGADA"}
+                </span>
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                    g.synced
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      : "bg-slate-100 text-amber-800 border-amber-300"
+                  }`}
+                >
+                  {g.synced ? "-Sync OK" : "-Pendiente sync"}
+                </span>
+              </div>
+            </div>
+          </div>
 
-                return (
-                  <div
-                    key={g.id}
-                    className="bg-white p-3 rounded-xl border border-slate-200 space-y-2 text-sm"
+          {renglones.length > 0 && (
+            <div className="bg-slate-50 rounded-lg p-2 space-y-1 text-xs text-slate-600">
+              {renglones.map((r) => (
+                <div key={r.id} className="flex justify-between">
+                  <span>
+                    {r.concepto} ({r.cantidad} x $
+                    {Number(r.precio_unitario || 0).toFixed(2)})
+                  </span>
+                  <span className="font-semibold">
+                    ${Number(r.subtotal || 0).toFixed(2)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {abonosGasto.length > 0 && (
+            <div className="bg-slate-50 rounded-lg p-2 space-y-1 text-[11px] text-slate-600">
+              <div className="font-bold text-slate-700">
+                Abonos registrados ({abonosGasto.length}):
+              </div>
+              {abonosGasto.map((a) => (
+                <div key={a.id} className="flex justify-between">
+                  <span>
+                    {a.fecha_pago} • {a.metodo_pago}
+                    {a.referencia_pago ? ` (${a.referencia_pago})` : ""}
+                  </span>
+                  <span className="font-bold text-emerald-700">
+                    ${Number(a.monto || 0).toFixed(2)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {renderAdjuntosGuardados(g.id)}
+
+          <div className="flex flex-wrap gap-1.5 items-center border-t border-slate-100 pt-1.5">
+            {!g.cancelado && saldoGasto > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAbonoTarget({ tipo: "GASTO", item: g });
+                  setAbonoMonto(String(saldoGasto));
+                  setAbonoFecha(hoyISO);
+                  setAbonoMetodo("EFECTIVO");
+                }}
+                className="text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg font-bold"
+              >
+                + Abonar parcial
+              </button>
+            )}
+
+            {g.es_retroactivo && (
+              <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
+                Retroactivo: {g.motivo_retroactivo}
+              </span>
+            )}
+
+            {g.estado_revision_admin === "PENDIENTE_REVISION_ADMIN" && (
+              <div className="flex flex-wrap items-center gap-1.5 w-full pt-0.5">
+                <span className="text-[10px] bg-orange-100 text-orange-900 border border-orange-300 px-2 py-0.5 rounded font-bold">
+                  Pendiente revisión
+                </span>
+                {puedeRevisarRetroactivos && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleAprobarRetroactivo("gastos_caja_chica", g.id)
+                    }
+                    className="text-[11px] bg-slate-800 hover:bg-slate-900 text-white px-2.5 py-1 rounded-lg font-bold"
                   >
-                    <div className="flex justify-between items-start">
-                      <div>
-                        <div className="font-bold text-slate-800">
-                          {g.concepto}
-                        </div>
-                        <div className="text-xs text-slate-500">
-                          {g.folio} • {g.fecha} • {g.categoria} •{" "}
-                          {g.metodo_pago}
-                          {g.cuenta_contable
-                            ? ` • Cta: ${g.cuenta_contable}`
-                            : ""}
-                        </div>
-                        {!g.cancelado && saldoGasto > 0 && (
-                          <div className="text-[11px] text-slate-600 mt-0.5">
-                            Pagado: <b>${pagadoGasto.toFixed(2)}</b> | Saldo:{" "}
-                            <b className="text-amber-700">
-                              ${saldoGasto.toFixed(2)}
-                            </b>
-                          </div>
-                        )}
-                      </div>
-                      <div className="text-right space-y-1">
-                        <div className="font-bold text-slate-900">
-                          ${Number(g.monto || 0).toFixed(2)}
-                        </div>
-                        <div className="flex flex-col items-end gap-1">
-                          <span
-                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                              g.cancelado
-                                ? "bg-red-100 text-red-700"
-                                : g.estado_pago === "PAGADA"
-                                ? "bg-emerald-100 text-emerald-800"
-                                : g.estado_pago === "PARCIAL"
-                                ? "bg-blue-100 text-blue-800"
-                                : "bg-amber-100 text-amber-800"
-                            }`}
-                          >
-                            {g.cancelado
-                              ? "CANCELADA"
-                              : g.estado_pago || "PAGADA"}
-                          </span>
-                          <span
-                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-                              g.synced
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                : "bg-slate-100 text-amber-800 border-amber-300"
-                            }`}
-                          >
-                            {g.synced ? "-Sync OK" : "-Pendiente sync"}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
+                    Marcar revisado
+                  </button>
+                )}
+              </div>
+            )}
 
-                    {renglones.length > 0 && (
-                      <div className="bg-slate-50 rounded-lg p-2 space-y-1 text-xs text-slate-600">
-                        {renglones.map((r) => (
-                          <div key={r.id} className="flex justify-between">
-                            <span>
-                              {r.concepto} ({r.cantidad} x $
-                              {Number(r.precio_unitario || 0).toFixed(2)})
-                            </span>
-                            <span className="font-semibold">
-                              ${Number(r.subtotal || 0).toFixed(2)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+            {g.estado_factura === "PENDIENTE_FACTURA" && (
+              <button
+                type="button"
+                onClick={() => handleMarcarFactura("gasto", g.id)}
+                className="text-[11px] bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-lg font-bold"
+              >
+                Pendiente Factura — Marcar recibida
+              </button>
+            )}
 
-                    {abonosGasto.length > 0 && (
-                      <div className="bg-slate-50 rounded-lg p-2 space-y-1 text-[11px] text-slate-600">
-                        <div className="font-bold text-slate-700">
-                          Abonos registrados ({abonosGasto.length}):
-                        </div>
-                        {abonosGasto.map((a) => (
-                          <div key={a.id} className="flex justify-between">
-                            <span>
-                              {a.fecha_pago} • {a.metodo_pago}
-                              {a.referencia_pago
-                                ? ` (${a.referencia_pago})`
-                                : ""}
-                            </span>
-                            <span className="font-bold text-emerald-700">
-                              ${Number(a.monto || 0).toFixed(2)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+            {g.estado_factura === "FACTURADA" && (
+              <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
+                Facturada {g.folio_factura ? `#${g.folio_factura}` : ""}
+              </span>
+            )}
 
-                    {renderAdjuntosGuardados(g.id)}
-
-                    <div className="flex flex-wrap gap-1.5 items-center">
-                      {!g.cancelado && saldoGasto > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAbonoTarget({ tipo: "GASTO", item: g });
-                            setAbonoMonto(String(saldoGasto));
-                            setAbonoFecha(hoyISO);
-                            setAbonoMetodo("EFECTIVO");
-                          }}
-                          className="text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg font-bold"
-                        >
-                          + Abonar parcial
-                        </button>
-                      )}
-
-                      {g.es_retroactivo && (
-                        <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-semibold">
-                          Retroactivo: {g.motivo_retroactivo}
-                        </span>
-                      )}
-
-                      {g.estado_revision_admin ===
-                        "PENDIENTE_REVISION_ADMIN" && (
-                        <div className="flex flex-wrap items-center gap-1.5 w-full pt-0.5">
-                          <span className="text-[10px] bg-orange-100 text-orange-900 border border-orange-300 px-2 py-0.5 rounded font-bold">
-                            Pendiente revisión
-                          </span>
-                          {puedeRevisarRetroactivos && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleAprobarRetroactivo(
-                                  "gastos_caja_chica",
-                                  g.id
-                                )
-                              }
-                              className="text-[11px] bg-slate-800 hover:bg-slate-900 text-white px-2.5 py-1 rounded-lg font-bold"
-                            >
-                              Marcar revisado
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {g.estado_factura === "PENDIENTE_FACTURA" && (
-                        <button
-                          type="button"
-                          onClick={() => handleMarcarFactura("gasto", g.id)}
-                          className="text-[11px] bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 px-2.5 py-1 rounded-lg font-bold"
-                        >
-                          Pendiente Factura — Marcar recibida
-                        </button>
-                      )}
-
-                      {g.estado_factura === "FACTURADA" && (
-                        <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
-                          Facturada{" "}
-                          {g.folio_factura ? `#${g.folio_factura}` : ""}
-                        </span>
-                      )}
-
-                      {g.cancelado || g.estado_pago === "CANCELADA" ? (
-                        <div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
-                          <b>Cancelada:</b>{" "}
-                          {g.razon_cancelacion || "Sin razón especificada"}
-                          {g.fecha_cancelacion
-                            ? ` (${g.fecha_cancelacion})`
-                            : ""}
-                          {g.cancelado_por ? ` • Por: ${g.cancelado_por}` : ""}
-                        </div>
-                      ) : perm.permitido ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setItemParaCancelar({
-                              tipo: "gasto",
-                              item: g,
-                              fueraVentana: perm.fueraVentana
-                            });
-                            setRazonCancelacion("");
-                          }}
-                          className="text-[11px] text-rose-600 hover:underline font-semibold"
-                        >
-                          {perm.fueraVentana
-                            ? "Cancelar (fuera de ventana)"
-                            : "Cancelar"}
-                        </button>
-                      ) : (
-                        <span className="text-[10px] text-slate-400 italic">
-                          {perm.motivoBloqueo}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
+            {g.cancelado || g.estado_pago === "CANCELADA" ? (
+              <div className="w-full text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded">
+                <b>Cancelada:</b> {g.razon_cancelacion || "Sin razón especificada"}
+                {g.fecha_cancelacion ? ` (${g.fecha_cancelacion})` : ""}
+                {g.cancelado_por ? ` • Por: ${g.cancelado_por}` : ""}
+              </div>
+            ) : perm.permitido ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setItemParaCancelar({
+                    tipo: "gasto",
+                    item: g,
+                    fueraVentana: perm.fueraVentana
+                  });
+                  setRazonCancelacion("");
+                }}
+                className="text-[11px] text-rose-600 hover:underline font-semibold"
+              >
+                {perm.fueraVentana ? "Cancelar (fuera de ventana)" : "Cancelar"}
+              </button>
+            ) : (
+              <span className="text-[10px] text-slate-400 italic">
+                {perm.motivoBloqueo}
+              </span>
             )}
           </div>
+        </div>
+      );
+    })
+  )}
+</div>
+
+{gastosVisibles.length > 0 && (
+  <div className="flex items-center justify-between pt-2 text-xs text-slate-600">
+    <span>
+      Página {paginaGastosSegura} de {totalPaginasGastos} ({gastosVisibles.length})
+    </span>
+    <div className="flex gap-2">
+      <button
+        type="button"
+        disabled={paginaGastosSegura <= 1}
+        onClick={() => setPaginaGastos((p) => Math.max(1, p - 1))}
+        className="px-3 py-1 rounded-lg border border-slate-300 bg-white font-semibold disabled:opacity-40"
+      >
+        Anterior
+      </button>
+      <button
+        type="button"
+        disabled={paginaGastosSegura >= totalPaginasGastos}
+        onClick={() =>
+          setPaginaGastos((p) => Math.min(totalPaginasGastos, p + 1))
+        }
+        className="px-3 py-1 rounded-lg border border-slate-300 bg-white font-semibold disabled:opacity-40"
+      >
+        Siguiente
+      </button>
+    </div>
+  </div>
+)}
+          </div>
+										
         </div>
       )}
 
