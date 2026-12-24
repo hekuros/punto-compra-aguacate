@@ -136,12 +136,14 @@ export default function App() {
   const [paginaCompras, setPaginaCompras] = useState(1);
 		const [paginaGastos, setPaginaGastos] = useState(1);
 		const TAMANO_PAGINA_HISTORIAL = 15;
+		const [soloPendientesFactura, setSoloPendientesFactura] = useState(false);
+		const [filtroUsuarioHistorial, setFiltroUsuarioHistorial] = useState("TODOS");
+
 		useEffect(() => {
 				setPaginaCompras(1);
 				setPaginaGastos(1);
 		}, [tab, filtroUsuarioHistorial, soloPendientesFactura, usuarioActual?.id]);
-		const [soloPendientesFactura, setSoloPendientesFactura] = useState(false);
-  const [filtroUsuarioHistorial, setFiltroUsuarioHistorial] = useState("TODOS");
+		
 
   // Estados Bloque B (Conceptos, Abonos parciales, Anticipos / Excedentes)
   const [conceptosGasto, setConceptosGasto] = useState([]);
