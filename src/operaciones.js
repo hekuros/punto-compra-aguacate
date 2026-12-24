@@ -957,6 +957,7 @@ export async function cancelarCompraConRazon(compraId, razon, usuario) {
     await db.compras.update(compraId, {
       cancelado: true,
       estado_pago: "CANCELADA",
+						estado_factura: "CANCELADA",
       razon_cancelacion: razonLimpia,
       fecha_cancelacion: hoyISO,
       cancelado_por: usuario?.nombre || "Responsable",
@@ -1032,6 +1033,7 @@ export async function cancelarGastoConRazon(gastoId, razon, usuario) {
   await db.gastos_caja_chica.update(gastoId, {
     cancelado: true,
     estado_pago: "CANCELADA",
+				estado_factura: "CANCELADA",
     razon_cancelacion: razonLimpia,
     fecha_cancelacion: hoyISO,
     cancelado_por: usuario?.nombre || "Responsable",

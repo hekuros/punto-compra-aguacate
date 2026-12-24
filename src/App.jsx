@@ -1570,9 +1570,9 @@ export default function App() {
     ) {
       return false;
     }
-    if (soloPendientesFactura && c.estado_factura !== "PENDIENTE_FACTURA") {
-      return false;
-    }
+    if (soloPendientesFactura && !esFacturaPendienteActiva(c)) {
+						return false;
+				}
     return true;
   });
 
@@ -1583,11 +1583,21 @@ export default function App() {
     ) {
       return false;
     }
-    if (soloPendientesFactura && g.estado_factura !== "PENDIENTE_FACTURA") {
-      return false;
-    }
+				if (soloPendientesFactura && !esFacturaPendienteActiva(g)) {
+						return false;
+				}
     return true;
   });
+		
+		const estaCancelado = (item) =>
+				Boolean(item.cancelado || item.estado_pago === "CANCELADA");
+
+		if (
+				soloPendientesFactura &&
+				(estaCancelado(c) || c.estado_factura !== "PENDIENTE_FACTURA")
+		) {
+				return false;
+		}
 		
 		const totalPaginasCompras = Math.max(
 				1,
@@ -3943,7 +3953,13 @@ export default function App() {
 
       {tab === "reportes" &&
         (() => {
-          const comprasActivas = historialCompras.filter(
+										const estaCancelado = (item) =>
+												Boolean(item?.cancelado || item?.estado_pago === "CANCELADA");
+
+										const esFacturaPendienteActiva = (item) =>
+												!estaCancelado(item) && item?.estado_factura === "PENDIENTE_FACTURA";          
+										
+										const comprasActivas = historialCompras.filter(
             (c) => !c.cancelado && c.estado_pago !== "CANCELADA"
           );
           const gastosActivos = historialGastos.filter(
@@ -3958,6 +3974,29 @@ export default function App() {
             (acc, g) => acc + Math.abs(Number(g.monto) || 0),
             0
           );
+										
+										const comprasPendientesFactura = historialCompras.filter(esFacturaPendienteActiva);
+										const gastosPendientesFactura = historialGastos.filter(esFacturaPendienteActiva);
+										const totalFacturasPendientes =
+												comprasPendientesFactura.length + gastosPendientesFactura.length;
+										const montoFacturasPendientes =
+												comprasPendientesFactura.reduce(
+														(acc, c) => acc + Math.abs(Number(c.total) || 0),
+														0
+												) +
+												gastosPendientesFactura.reduce(
+														(acc, g) => acc + Math.abs(Number(g.monto) || 0),
+														0
+												);
+
+										const canceladasConFactura = [
+												...historialCompras.filter(
+														(c) => estaCancelado(c) && c.estado_factura === "PENDIENTE_FACTURA"
+												),
+												...historialGastos.filter(
+														(g) => estaCancelado(g) && g.estado_factura === "PENDIENTE_FACTURA"
+												)
+										];										
 
           const totalPdv = movimientosCaja
             .filter((m) => m.tipo === "RETIRO_PDV")
