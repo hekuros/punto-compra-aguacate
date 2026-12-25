@@ -89,6 +89,14 @@ function esArchivoPDF(file) {
   );
 }
 
+function estaCancelado(item) {
+  return Boolean(item?.cancelado || item?.estado_pago === "CANCELADA");
+}
+
+function esFacturaPendienteActiva(item) {
+  return !estaCancelado(item) && item?.estado_factura === "PENDIENTE_FACTURA";
+}
+
 export default function App() {
   const [permisosCancelacionMapa, setPermisosCancelacionMapa] = useState({});
   const [modoAdminWeb, setModoAdminWeb] = useState(
@@ -1564,30 +1572,30 @@ export default function App() {
   
 		
 		const comprasVisibles = historialCompras.filter((c) => {
-    if (
-      filtroUsuarioHistorial !== "TODOS" &&
-      c.usuario_id !== filtroUsuarioHistorial
-    ) {
-      return false;
-    }
-    if (soloPendientesFactura && !esFacturaPendienteActiva(c)) {
+				if (
+						filtroUsuarioHistorial !== "TODOS" &&
+						c.usuario_id !== filtroUsuarioHistorial
+				) {
 						return false;
 				}
-    return true;
-  });
+				if (soloPendientesFactura && !esFacturaPendienteActiva(c)) {
+						return false;
+				}
+				return true;
+		});
 
-  const gastosVisibles = historialGastos.filter((g) => {
-    if (
-      filtroUsuarioHistorial !== "TODOS" &&
-      g.usuario_id !== filtroUsuarioHistorial
-    ) {
-      return false;
-    }
+		const gastosVisibles = historialGastos.filter((g) => {
+				if (
+						filtroUsuarioHistorial !== "TODOS" &&
+						g.usuario_id !== filtroUsuarioHistorial
+				) {
+						return false;
+				}
 				if (soloPendientesFactura && !esFacturaPendienteActiva(g)) {
 						return false;
 				}
-    return true;
-  });
+				return true;
+		});
 		
 		const estaCancelado = (item) =>
 				Boolean(item.cancelado || item.estado_pago === "CANCELADA");
@@ -3956,9 +3964,6 @@ export default function App() {
 										const estaCancelado = (item) =>
 												Boolean(item?.cancelado || item?.estado_pago === "CANCELADA");
 
-										const esFacturaPendienteActiva = (item) =>
-												!estaCancelado(item) && item?.estado_factura === "PENDIENTE_FACTURA";          
-										
 										const comprasActivas = historialCompras.filter(
             (c) => !c.cancelado && c.estado_pago !== "CANCELADA"
           );
