@@ -1597,16 +1597,6 @@ export default function App() {
 				return true;
 		});
 		
-		const estaCancelado = (item) =>
-				Boolean(item.cancelado || item.estado_pago === "CANCELADA");
-
-		if (
-				soloPendientesFactura &&
-				(estaCancelado(c) || c.estado_factura !== "PENDIENTE_FACTURA")
-		) {
-				return false;
-		}
-		
 		const totalPaginasCompras = Math.max(
 				1,
 				Math.ceil(comprasVisibles.length / TAMANO_PAGINA_HISTORIAL)
@@ -3961,8 +3951,6 @@ export default function App() {
 
       {tab === "reportes" &&
         (() => {
-										const estaCancelado = (item) =>
-												Boolean(item?.cancelado || item?.estado_pago === "CANCELADA");
 
 										const comprasActivas = historialCompras.filter(
             (c) => !c.cancelado && c.estado_pago !== "CANCELADA"
@@ -4061,6 +4049,28 @@ export default function App() {
                     ${totalGastos.toFixed(2)}
                   </div>
                 </div>
+																
+              </div>
+
+														<div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-xs font-bold text-slate-600 uppercase">
+                    Facturas pendientes activas
+                  </h2>
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                    {totalFacturasPendientes} doc. ({comprasPendientesFactura.length}C / {gastosPendientesFactura.length}G)
+                  </span>
+                </div>
+
+                <div className="text-lg font-extrabold text-amber-800">
+                  ${montoFacturasPendientes.toFixed(2)}
+                </div>
+
+                {canceladasConFactura.length > 0 && (
+                  <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded-lg">
+                    Excluidas por cancelación: <b>{canceladasConFactura.length}</b>
+                  </div>
+                )}
               </div>
 
               <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm space-y-1.5 text-xs">
